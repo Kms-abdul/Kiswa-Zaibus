@@ -13,6 +13,9 @@ logs/
 
 # ---------------------------------------------------------------- Python
 backend/.venv/
+backend/venv/
+backend/venv312/
+.venv312/
 .venv/
 __pycache__/
 *.pyc

@@ -31,7 +31,7 @@ class Config:
     PARENT_COOKIE_NAME = 'kz_parent'
     COOKIE_SECURE = _bool('COOKIE_SECURE', True)                # false only for plain-http development
     OTP_DEMO = _bool('OTP_DEMO', False)                         # show one-time codes in API responses (test servers only)
-    PUBLIC_URL = os.getenv('PUBLIC_URL', 'http://localhost:5173')
+    PUBLIC_URL = os.getenv('PUBLIC_URL', 'http://localhost:3000')
 
     DATA_DIR = Path(os.getenv('DATA_DIR', str(BACKEND_DIR.parent / 'data')))
     EVIDENCE_DIR = Path(os.getenv('EVIDENCE_DIR', str(DATA_DIR / 'evidence')))

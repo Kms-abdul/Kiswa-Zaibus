@@ -1,8 +1,8 @@
 """Simple local start for the Kiswa-Zaibus API.
 
-    python app.py                      -> http://0.0.0.0:5000  (this PC and the LAN)
+    python app.py                      -> http://0.0.0.0:8000  (this PC and the LAN)
     python app.py --host 127.0.0.1     -> this PC only
-    python app.py --port 5001          -> another port
+    python app.py --port 8001          -> another port
 
 Runs with the project's .venv automatically, so plain `python` works without activating it.
 Uses Flask's built-in server: fine for local and LAN testing. On the production server use Gunicorn (deploy/oci).
@@ -38,7 +38,7 @@ def lan_ip():
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description='Run the Kiswa-Zaibus API')
     p.add_argument('--host', default='0.0.0.0', help='0.0.0.0 = this PC and the LAN (default), 127.0.0.1 = this PC only')
-    p.add_argument('--port', type=int, default=5000)
+    p.add_argument('--port', type=int, default=8000)
     p.add_argument('--debug', action='store_true', help='auto-reload when code changes (development only)')
     a = p.parse_args()
     print(f'Kiswa-Zaibus API  (Ctrl+C to stop)')

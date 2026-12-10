@@ -45,10 +45,10 @@ export default defineConfig({
   ],
   server: {
     host: '0.0.0.0',   // npm run dev: reachable from this PC and the LAN
-    port: 5173,
+    port: 3000,
     proxy: {
-      '/api': { target: process.env.KZ_API || 'http://127.0.0.1:5000', changeOrigin: false },
-      '/webhooks': { target: process.env.KZ_API || 'http://127.0.0.1:5000', changeOrigin: false },
+      '/api': { target: process.env.KZ_API || 'http://127.0.0.1:8000', changeOrigin: false },
+      '/webhooks': { target: process.env.KZ_API || 'http://127.0.0.1:8000', changeOrigin: false },
     },
   },
   build: { outDir: 'dist', sourcemap: false, chunkSizeWarningLimit: 900 },
