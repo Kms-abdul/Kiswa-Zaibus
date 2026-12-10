@@ -67,6 +67,7 @@ class Item(Base):
     colour: Mapped[Optional[str]] = mapped_column(String(30))
     gender: Mapped[Optional[str]] = mapped_column(String(10))
     class_name: Mapped[Optional[str]] = mapped_column(String(60))
+    subject: Mapped[Optional[str]] = mapped_column(String(60))           # books: Hindi, English, Maths ...
     term: Mapped[Optional[str]] = mapped_column(String(20))
     academic_year: Mapped[Optional[str]] = mapped_column(String(10))
     school_id: Mapped[Optional[str]] = mapped_column(String(10))

@@ -620,3 +620,13 @@ ul.work a{border-radius:6px}
 .erp-name small{margin-left:6px;font-size:11px} .erp-name .req{color:var(--bad)}
 .erp-more{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:8px 14px;padding:4px 0 6px}
 @media (max-width:760px){.erp-row{grid-template-columns:1fr}}
+
+/* bulk upload (items, opening stock) and the item picker */
+.bulk .steps{margin:4px 0 12px;padding-left:20px;display:grid;gap:10px} .bulk .steps li>div{margin-top:6px}
+.bulk .steps .row{margin-top:8px;flex-wrap:wrap} .bulk input[type=file]{flex:1 1 260px;max-width:420px}
+.panel-sub{border:1px solid var(--line);background:var(--sunk);border-radius:10px;padding:12px;margin:10px 0}
+.line-box{border-bottom:1px dashed var(--line2);padding-bottom:8px;margin-bottom:8px}
+.pick{position:relative} .pick-list{position:absolute;z-index:20;left:0;right:0;top:100%;margin:2px 0 0;padding:4px;list-style:none;
+  background:var(--surface);border:1px solid var(--line2);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.12);max-height:240px;overflow:auto}
+.pick-list button{display:block;width:100%;text-align:left;border:0;background:none;padding:6px 8px;border-radius:6px;cursor:pointer;color:inherit}
+.pick-list button:hover{background:var(--hover)}

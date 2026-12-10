@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { api } from '../api';
 import { useAuth } from '../auth';
 import { co, inr } from '../format';
+import { BulkUpload } from '../ui/BulkUpload';
 import { useCustomFields } from '../ui/forms';
 import { Btn, CompanySelect, DataTable, Field, Modal, Page, Panel, Pill, useAction, useLoad } from '../ui/kit';
 
@@ -17,11 +18,12 @@ export default function Items() {
   const [page, setPage] = useState(1);
   const [edit, setEdit] = useState<any>(null);
   const [price, setPrice] = useState<any[] | null>(null);
+  const [upload, setUpload] = useState(false);
   const { data, reload } = useLoad<any>(() => api(`/items?company=${company}&q=${encodeURIComponent(q)}&page=${page}&size=50`), [company, q, page]);
   const pages = data ? Math.max(1, Math.ceil(data.total / data.size)) : 1;
   return (
     <Page title="Items" sub={data ? `${data.total} items` : ''} actions={can('master', 'inv') && <>
-      <Btn onClick={() => nav('/labels')}>Print labels</Btn><Btn onClick={() => setPrice([])}>Price change</Btn><Btn kind="pri" onClick={() => setEdit({ company: company || org?.companies[0]?.code })}>New item</Btn></>}>
+      <Btn onClick={() => nav('/labels')}>Print labels</Btn><Btn onClick={() => setPrice([])}>Price change</Btn><Btn onClick={() => setUpload(true)}>Upload items</Btn><Btn kind="pri" onClick={() => setEdit({ company: company || org?.companies[0]?.code })}>New item</Btn></>}>
       <div className="filters">
         <select value={company} onChange={e => { setCompany(e.target.value); setPage(1); }} aria-label="Company"><option value="">All companies</option>
           {(org?.companies || []).map(c => <option key={c.code} value={c.code}>{c.name}</option>)}</select>
@@ -30,7 +32,7 @@ export default function Items() {
       <Panel>
         <DataTable rows={data?.rows} onRow={r => can('master', 'inv') && setEdit(r)} cols={[
           { key: 'id', label: 'Code', render: r => <span className="mono">{r.id}</span> },
-          { key: 'name', label: 'Item', primary: true, render: r => <>{r.name} <span className="muted">{[r.size, r.class_name].filter(Boolean).join(' · ')}</span></> },
+          { key: 'name', label: 'Item', primary: true, render: r => <>{r.name} <span className="muted">{[r.size, r.class_name, r.subject].filter(Boolean).join(' · ')}</span></> },
           { key: 'category', label: 'Category' }, { key: 'company', label: 'Co', hideSmall: true, render: r => co(r.company) },
           { key: 'gst_rate', label: 'GST', align: 'r', hideSmall: true, render: r => r.gst_rate + '%' },
           { key: 'price', label: 'Price', align: 'r', render: r => (r.unpriced ? <Pill s="No price" tone="warn" /> : inr(r.price)) },
@@ -39,6 +41,7 @@ export default function Items() {
         <div className="pager"><Btn disabled={page <= 1} onClick={() => setPage(p => p - 1)}>‹ Prev</Btn><span>Page {page} of {pages}</span><Btn disabled={page >= pages} onClick={() => setPage(p => p + 1)}>Next ›</Btn></div>
       </Panel>
       {edit && <ItemForm item={edit} onClose={() => { setEdit(null); reload(); }} />}
+      {upload && <UploadItems company={company || org?.companies[0]?.code || ''} onClose={() => { setUpload(false); reload(); }} />}
       {price && <PriceChange rows={price} setRows={setPrice} onClose={() => { setPrice(null); reload(); }} />}
     </Page>
   );
@@ -54,8 +57,9 @@ function ItemForm({ item, onClose }: { item: any; onClose: () => void }) {
   const cf = useCustomFields('item', item.id);
   const set = (k: string) => (e: any) => setF((x: any) => ({ ...x, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }));
   const cat = cats?.find(c => c.name === f.category);
+  const books = f.company === 'ZE' || !!f.subject || !!cat?.isbn_required;
   const save = async () => {
-    const keys = ['name', 'category', 'size', 'colour', 'gender', 'class_name', 'term', 'academic_year', 'school_id', 'hsn', 'gst_rate', 'barcode', 'supplier_id', 'reorder_level', 'bin_location', 'uom', 'isbn', 'isbn_na_reason'];
+    const keys = ['name', 'category', 'size', 'colour', 'gender', 'class_name', 'subject', 'term', 'academic_year', 'school_id', 'hsn', 'gst_rate', 'barcode', 'supplier_id', 'reorder_level', 'bin_location', 'uom', 'isbn'];
     const body: any = Object.fromEntries(keys.filter(k => f[k] !== undefined).map(k => [k, f[k]]));
     if (isNew) { body.company = f.company; body.price = Number(f.price) || 0; } else body.active = f.active ? 1 : 0;
     const r = await run(async () => { const x: any = await api(isNew ? '/items' : `/items/${item.id}`, { method: isNew ? 'POST' : 'PUT', body }); await cf.save(x.id); return x; },
@@ -76,9 +80,8 @@ function ItemForm({ item, onClose }: { item: any; onClose: () => void }) {
         <Field label="HSN"><input value={f.hsn || ''} onChange={set('hsn')} /></Field>
         <Field label="GST %"><select value={f.gst_rate} onChange={set('gst_rate')}>{GST.map(g => <option key={g} value={g}>{g}</option>)}</select></Field>
         <Field label="Barcode"><input value={f.barcode || ''} onChange={set('barcode')} /></Field>
-        {(cat?.isbn_required || f.isbn13) && <>
-          <Field label="ISBN"><input value={f.isbn ?? f.isbn13 ?? ''} onChange={set('isbn')} /></Field>
-          <Field label="No ISBN — reason"><input value={f.isbn_na_reason || ''} onChange={set('isbn_na_reason')} /></Field></>}
+        {books && <Field label="Subject" hint="e.g. Hindi, English, Maths"><input value={f.subject || ''} onChange={set('subject')} /></Field>}
+        {(books || cat?.isbn_required || f.isbn13) && <Field label="ISBN (optional)" hint="10 or 13 digits, if the book has one"><input value={f.isbn ?? f.isbn13 ?? ''} onChange={set('isbn')} /></Field>}
         <Field label="Supplier"><select value={f.supplier_id || ''} onChange={set('supplier_id')}><option value="">—</option>{(sups || []).map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select></Field>
         <Field label="Reorder level"><input inputMode="numeric" value={f.reorder_level ?? ''} onChange={set('reorder_level')} /></Field>
         <Field label="Bin location"><input value={f.bin_location || ''} onChange={set('bin_location')} /></Field>
@@ -90,6 +93,18 @@ function ItemForm({ item, onClose }: { item: any; onClose: () => void }) {
       {!isNew && <p className="muted">Price changes go through “Price change” (approval). Cost changes only through purchases.</p>}
     </Modal>
   );
+}
+
+function UploadItems({ company, onClose }: { company: string; onClose: () => void }) {
+  const { org } = useAuth();
+  const [co_, setCo] = useState(company);
+  return <Modal wide title="Upload items from Excel" onClose={onClose} footer={<Btn onClick={onClose}>Close</Btn>}>
+    {(org?.companies || []).length > 1 && <div className="form"><Field label="Company"><select value={co_} onChange={e => setCo(e.target.value)}>
+      {(org?.companies || []).map(c => <option key={c.code} value={c.code}>{c.name}</option>)}</select></Field></div>}
+    <BulkUpload key={co_} company={co_} kind="items" url="/items/import" />
+    <p className="muted small">An item with the same name, size, colour, gender, class, subject and school as one already in the system is skipped,
+      ignoring capitals and spaces (“Hindi TextBooks” = “hindi text books”). Prices and stock are not changed by this upload.</p>
+  </Modal>;
 }
 
 function PriceChange({ rows, setRows, onClose }: { rows: any[]; setRows: (r: any[]) => void; onClose: () => void }) {

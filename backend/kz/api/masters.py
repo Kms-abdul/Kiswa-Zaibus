@@ -14,7 +14,7 @@ from ..models import Customer, Item, Supplier
 from ..services.common import money
 
 bp = Blueprint('masters', __name__, url_prefix='/api')
-ITEM_FIELDS = ('name', 'category', 'size', 'colour', 'gender', 'class_name', 'term', 'academic_year', 'school_id', 'hsn', 'gst_rate',
+ITEM_FIELDS = ('name', 'category', 'size', 'colour', 'gender', 'class_name', 'subject', 'term', 'academic_year', 'school_id', 'hsn', 'gst_rate',
                'barcode', 'supplier_id', 'reorder_level', 'bin_location', 'uom', 'active')
 
 
@@ -52,7 +52,7 @@ def list_items():
     p = {'c': tuple(cos)}
     qs = (request.args.get('q') or '').strip()
     if qs:
-        sql += ' AND (name LIKE :q OR id LIKE :q OR barcode=:e OR isbn13=:e OR category LIKE :q OR class_name=:e)'
+        sql += ' AND (name LIKE :q OR id LIKE :q OR barcode=:e OR isbn13=:e OR category LIKE :q OR class_name=:e OR subject LIKE :q)'
         p['q'], p['e'] = f'%{qs}%', re.sub(r'[\s-]', '', qs)
     for f in ('category', 'school_id', 'class_name'):
         if request.args.get(f):
@@ -101,6 +101,38 @@ def get_item(iid):
     return jsonify(out)
 
 
+VARIANT = ('name', 'size', 'colour', 'gender', 'class_name', 'subject', 'school_id')
+
+
+def variant_key(v):
+    """Compare item names and variants ignoring case, spaces and punctuation: 'Hindi TextBooks' = 'hindi text-books'."""
+    return re.sub(r'[^a-z0-9]', '', str(v or '').lower())
+
+
+def find_duplicate(company, fields, exclude=''):
+    """The item of this company with the same name and the same size, colour, gender, class, subject and school, if any."""
+    want = {k: variant_key(fields.get(k)) for k in VARIANT}
+    if not want['name']:
+        return None
+    for r in db.q("SELECT * FROM items WHERE company=:c AND id<>:me AND REGEXP_REPLACE(LOWER(name), '[^a-z0-9]', '')=:n",
+                  c=company, me=exclude or '', n=want['name']):
+        if all(variant_key(r[k]) == want[k] for k in VARIANT):
+            return r
+    return None
+
+
+def _no_duplicate(company, out, existing):
+    if existing is not None and not any(k in out for k in VARIANT):
+        return
+    merged = {k: out[k] if k in out else (getattr(existing, k) if existing is not None else None) for k in VARIANT}
+    dup = find_duplicate(company, merged, existing.id if existing is not None else '')
+    if dup:
+        what = ' · '.join(str(dup[k]) for k in VARIANT[1:] if dup[k])
+        state = '' if dup['active'] else ' (inactive: open it and tick Active instead of adding it again)'
+        raise conflict(f'This item already exists: {dup["id"]} {dup["name"]}{" · " + what if what else ""}{state}. '
+                       'Change the size, class or subject if it is a different item.', 'duplicate_item', item=dup['id'])
+
+
 def _validate_item(d, company, existing=None):
     cat = db.one('SELECT * FROM item_categories WHERE company=:c AND name=:n', c=company, n=d.get('category') or (existing and existing.category))
     if not cat:
@@ -117,20 +149,37 @@ def _validate_item(d, company, existing=None):
             out.update(isbn=clean, isbn13=isbn13, isbn_na_reason=None)
         else:
             out.update(isbn=None, isbn13=None)
-    if cat['isbn_required'] and not (out.get('isbn13') or (existing and existing.isbn13)):
-        na = (d.get('isbn_na_reason') or (existing and existing.isbn_na_reason) or '').strip()
-        if not na:
-            raise bad('ISBN is required for this category (or give the reason it is not available).', 'isbn_required')
-        out['isbn_na_reason'] = na
+    # ISBN is optional for every category (books without one are common); when given it must be valid and unique.
     if d.get('barcode'):
         if db.val('SELECT COUNT(*) FROM items WHERE company=:c AND barcode=:b AND id<>:me', c=company, b=d['barcode'], me=existing.id if existing else ''):
             raise conflict('This barcode is already used by another item.', 'duplicate_barcode')
     for f in ITEM_FIELDS:
         if f in d:
-            out[f] = d[f] if d[f] != '' else None
+            v = d[f]
+            out[f] = (v.strip() or None) if isinstance(v, str) else v
+    if 'name' in out and not out['name']:
+        raise bad('Name is required.', 'missing_name')
+    _no_duplicate(company, out, existing)
     if 'gst_rate' in out and out['gst_rate'] is not None and float(out['gst_rate']) not in (0, 5, 12, 18, 28):
         raise bad('GST rate must be 0, 5, 12, 18 or 28.', 'bad_gst_rate')
     return out
+
+
+def new_item(company, d, validated=None):
+    """Create one item (used by the form and by the Excel upload). Codes run per company: KG-0001, ZE-0001 ..."""
+    if not str(d.get('name') or '').strip():
+        raise bad('Name is required.', 'missing_name')
+    fields = validated if validated is not None else _validate_item(d, company)
+    price = money(d.get('price'))
+    if price < 0:
+        raise bad('Price cannot be negative.', 'bad_price')
+    n = (db.val("SELECT MAX(CAST(SUBSTRING_INDEX(id, '-', -1) AS UNSIGNED)) FROM items WHERE company=:c AND id REGEXP CONCAT('^', :c, '-[0-9]+$')", c=company) or 0) + 1
+    it = Item(id=f'{company}-{n:04d}', company=company, price=price, unpriced=price == 0, cost=0, **{k: v for k, v in fields.items() if k != 'active'})
+    it.name = str(d['name']).strip()
+    db.add(it)
+    db.session().flush()
+    audit.write('Item created', it.id, new=it.as_dict(), category='master', company=company)
+    return it
 
 
 @bp.post('/items')
@@ -140,17 +189,7 @@ def create_item():
     company = d.get('company')
     if not company or not company_ok(g.user, company):
         raise denied('Choose a company you have access to.', 'company_denied')
-    if not str(d.get('name') or '').strip():
-        raise bad('Name is required.', 'missing_name')
-    fields = _validate_item(d, company)
-    price = money(d.get('price'))
-    if price < 0:
-        raise bad('Price cannot be negative.', 'bad_price')
-    n = (db.val("SELECT MAX(CAST(SUBSTRING_INDEX(id, '-', -1) AS UNSIGNED)) FROM items WHERE company=:c AND id REGEXP CONCAT('^', :c, '-[0-9]+$')", c=company) or 0) + 1
-    it = Item(id=f'{company}-{n:04d}', company=company, price=price, unpriced=price == 0, cost=0, **{k: v for k, v in fields.items() if k != 'active'})
-    it.name = d['name'].strip()
-    db.add(it)
-    audit.write('Item created', it.id, new=it.as_dict(), category='master', company=company)
+    it = new_item(company, d)
     return jsonify(it.as_dict()), 201
 
 
@@ -362,3 +401,48 @@ def accounts():
     if not (can(g.user, 'view', 'acc') or can(g.user, 'fin', 'rep')):
         raise denied()
     return jsonify(db.clean(db.q('SELECT * FROM accounts WHERE company IN :c ORDER BY company, code', c=tuple(_companies(request.args.get('company'))))))
+
+
+# ---------------------------------------------------------------- Excel template and bulk upload
+XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+
+
+def _upload_company():
+    co = request.values.get('company')
+    if not co:
+        raise bad('Choose the company.', 'company_required')
+    if not company_ok(g.user, co):
+        raise denied('You do not have access to this company.', 'company_denied')
+    return co
+
+
+@bp.get('/items/template')
+@login_required
+def item_template():
+    """Blank Excel template: kind=items (item master) or kind=stock (opening stock), with this company's lists."""
+    from flask import Response
+    from ..services import item_import
+    kind = request.args.get('kind', 'items')
+    if kind not in ('items', 'stock'):
+        raise bad('kind must be items or stock.', 'invalid')
+    if not (can(g.user, 'master', 'inv') or can(g.user, 'upload', 'inv')):
+        raise denied()
+    co = _upload_company()
+    name = f'{co}-{"items" if kind == "items" else "opening-stock"}-template.xlsx'
+    return Response(item_import.template(co, kind), mimetype=XLSX, headers={'Content-Disposition': f'attachment; filename="{name}"'})
+
+
+@bp.post('/items/import')
+@require('master', 'inv')
+def import_items():
+    """multipart: file (.xlsx/.csv), company, dry_run=1 to check only. Saves nothing unless every row is correct."""
+    from ..services import item_import
+    co = _upload_company()
+    f = request.files.get('file')
+    if not f:
+        raise bad('Choose the filled template.', 'no_file')
+    dry = request.values.get('dry_run', '1') not in ('0', 'false', '')
+    out = item_import.import_items(co, f.filename, f.read(item_import.MAX_BYTES + 1), dry_run=dry)
+    if not dry and not out['saved']:
+        db.session().rollback()
+    return jsonify(out)

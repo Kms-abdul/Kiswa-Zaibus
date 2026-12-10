@@ -3,7 +3,7 @@ from flask import Blueprint, g, jsonify, request
 
 from .. import db
 from ..core.rbac import body, can, in_scope, require, scope_sql
-from ..errors import denied, not_found
+from ..errors import bad, denied, not_found
 from ..models import StockAdjustment, Transfer
 from ..services import inventory as svc
 
@@ -49,7 +49,7 @@ def stock_ledger():
         return jsonify([])
     if not in_scope(g.user, br):
         raise denied('This location is outside your access.', 'out_of_scope')
-    rows = db.q('''SELECT txn_date, txn_type, ref, qty, unit_cost, created_at FROM stock_ledger WHERE branch_id=:b AND item_id=:i ORDER BY id''', b=br, i=iid)
+    rows = db.q('''SELECT txn_date, txn_type, ref, qty, unit_cost, created_at FROM stock_ledger WHERE branch_id=:b AND item_id=:i ORDER BY txn_date, id''', b=br, i=iid)
     bal = 0
     for r in rows:
         bal += r['qty']
@@ -130,3 +130,49 @@ def adjustment(aid):
 def create_adjustment():
     a, ap = svc.create_adjustment(body())
     return jsonify({'id': a.id, 'no': a.no, 'status': a.status, 'value': float(a.value), 'approval': ap}), 201
+
+
+# ---------------------------------------------------------------- opening stock (stock held before go-live, not through a PO)
+def _opening_company():
+    from ..core.rbac import company_ok
+    co = request.values.get('company') or (request.get_json(silent=True) or {}).get('company')
+    if not co or not company_ok(g.user, co):
+        raise denied('Choose a company you have access to.', 'company_denied')
+    if not can(g.user, 'cost', 'inv'):
+        raise denied('Opening stock needs the right to see and enter costs.', 'forbidden')
+    return co
+
+
+@bp.post('/opening-stock/import')
+@require('upload', 'inv')
+def opening_stock_import():
+    """multipart: file, company, date (YYYY-MM-DD, default today), dry_run=1 to check only."""
+    from ..services import item_import as ii
+    co = _opening_company()
+    f = request.files.get('file')
+    if not f:
+        raise bad('Choose the filled template.', 'no_file')
+    dry = request.values.get('dry_run', '1') not in ('0', 'false', '')
+    rows = ii.read_rows(f.filename, f.read(ii.MAX_BYTES + 1), ii.STOCK_COLS)
+    out = ii.opening_stock(co, rows, ii.parse_date(request.values.get('date')), dry_run=dry, source=f'file {f.filename}'[:60])
+    if not dry and not out['saved']:
+        db.session().rollback()
+    return jsonify(out)
+
+
+@bp.post('/opening-stock')
+@require('upload', 'inv')
+def opening_stock_one():
+    """JSON {company, date, dry_run, lines: [{location, item_code, qty, unit_cost}]}: the same rules as the upload, typed on screen."""
+    from ..services import item_import as ii
+    co = _opening_company()
+    d = body()
+    lines = d.get('lines') or []
+    if not lines:
+        raise bad('Add at least one item.', 'no_lines')
+    out = ii.opening_stock(co, list(enumerate(lines, 1)), ii.parse_date(d.get('date')), dry_run=bool(d.get('dry_run')), source='entered on screen')
+    if out['errors']:
+        raise bad('; '.join(f'Line {r["row"]}: {r["message"]}' for r in out['rows'] if r['status'] == 'error'), 'invalid', report=out)
+    if not d.get('dry_run') and not out['saved']:
+        raise bad(out['rows'][0]['message'] if out['rows'] else 'Nothing to post.', 'nothing_to_post', report=out)
+    return jsonify(out)
