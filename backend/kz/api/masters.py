@@ -7,7 +7,7 @@ from .. import db
 from ..core import audit
 from ..core.approvals import handler, needs_second_person, request as mc_request
 from ..core.isbn import check as isbn_check
-from ..core.rbac import body, can, company_ok, login_required, require
+from ..core.rbac import body, can, company_ok, in_scope, login_required, require
 from ..core.routing import route_role
 from ..errors import bad, conflict, denied, not_found
 from ..models import Customer, Item, Supplier
@@ -48,11 +48,21 @@ def list_items():
     # Counter staff search items by name while billing, buyers while raising requisitions: any of these screens may list items.
     _need_item_access()
     cos = _companies(request.args.get('company'))
+    # branch=<id>: add the free quantity there; in_stock=1: only items with free stock there (the counter's item search)
+    br = request.args.get('branch')
+    if br and not in_scope(g.user, br):
+        raise denied('This location is outside your access.', 'out_of_scope')
     sql = 'SELECT * FROM items WHERE company IN :c'
     p = {'c': tuple(cos)}
+    if br:
+        sql = ('SELECT items.*, COALESCE(sb.qty - sb.reserved, 0) AS free FROM items '
+               'LEFT JOIN stock_balance sb ON sb.item_id=items.id AND sb.branch_id=:br WHERE items.company IN :c')
+        p['br'] = br
+        if request.args.get('in_stock') == '1':
+            sql += ' AND sb.qty - sb.reserved > 0'
     qs = (request.args.get('q') or '').strip()
     if qs:
-        sql += ' AND (name LIKE :q OR id LIKE :q OR barcode=:e OR isbn13=:e OR category LIKE :q OR class_name=:e OR subject LIKE :q)'
+        sql += ' AND (name LIKE :q OR items.id LIKE :q OR barcode=:e OR isbn13=:e OR category LIKE :q OR class_name=:e OR subject LIKE :q)'
         p['q'], p['e'] = f'%{qs}%', re.sub(r'[\s-]', '', qs)
     for f in ('category', 'school_id', 'class_name'):
         if request.args.get(f):
@@ -61,8 +71,8 @@ def list_items():
     if request.args.get('active', '1') == '1':
         sql += ' AND active=1'
     page, size = page_args()
-    total = db.val(sql.replace('SELECT *', 'SELECT COUNT(*)', 1), **p)
-    rows = db.clean(db.q(sql + f' ORDER BY company, category, name, size LIMIT {size} OFFSET {(page - 1) * size}', **p))
+    total = db.val('SELECT COUNT(*) FROM (' + sql + ') x', **p)
+    rows = db.clean(db.q(sql + f' ORDER BY items.company, category, name, size LIMIT {size} OFFSET {(page - 1) * size}', **p))
     if not can(g.user, 'cost', 'inv'):
         for r in rows:
             r.pop('cost', None)
@@ -80,6 +90,10 @@ def lookup_item():
     if not r:
         raise not_found(f'No item with code {code}.', 'unknown_item')
     r = db.clean(r)
+    br = request.args.get('branch')
+    if br and in_scope(g.user, br):
+        from ..services import stock as stock_svc
+        r['free'] = stock_svc.available(br, r['id'])
     if not can(g.user, 'cost', 'inv'):
         r.pop('cost', None)
     return jsonify(r)
