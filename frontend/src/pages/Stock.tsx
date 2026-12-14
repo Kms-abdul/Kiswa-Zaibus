@@ -20,7 +20,7 @@ export default function Stock() {
   const showCost = can('cost', 'inv');
   const total = (data || []).reduce((s, r) => s + (r.value || 0), 0);
   return (
-    <Page title="Stock" sub={showCost && data ? <>Value at cost {inr(total)}</> : 'On hand, reserved for online orders, and free to sell.'}
+    <Page title="Stock" sub={showCost && data ? <>Value at cost {inr(total)}</> : 'On hand by batch, and free to sell.'}
       actions={<>{can('upload', 'inv') && showCost && <Btn onClick={() => setOpening(true)}>Opening stock</Btn>}
         {can('view', 'rep') && <Btn onClick={() => download(`/reports/stock-valuation?detail=1&format=csv`, 'stock.csv')}>Export CSV</Btn>}</>}>
       <div className="filters">
@@ -32,7 +32,7 @@ export default function Stock() {
         { key: 'name', label: 'Item', primary: true, render: r => <>{r.name} <span className="muted">{[r.size, r.class_name].filter(Boolean).join(' · ')}</span></> },
         { key: 'branch_id', label: 'Location' }, { key: 'category', label: 'Category', hideSmall: true },
         { key: 'qty', label: 'On hand', align: 'r', render: r => <b className={r.reorder_level && r.qty <= r.reorder_level ? 'warn-text' : ''}>{num(r.qty)}</b> },
-        { key: 'reserved', label: 'Reserved', align: 'r', render: r => (r.reserved ? num(r.reserved) : '') },
+        { key: 'batch', label: 'Batch', render: r => r.batch || <span className="muted">—</span> },
         { key: 'free', label: 'Free', align: 'r', render: r => num(r.free) },
         { key: 'price', label: 'Price', align: 'r', hideSmall: true, render: r => inr(r.price) },
         ...(showCost ? [{ key: 'value', label: 'Value', align: 'r' as const, hideSmall: true, render: (r: any) => inr(r.value) }] : []),

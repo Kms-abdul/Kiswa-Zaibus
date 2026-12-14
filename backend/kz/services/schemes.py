@@ -1,4 +1,4 @@
-"""Discount schemes: pre-approved percentage discounts applied automatically (counter and, if enabled, the parent store).
+"""Discount schemes: pre-approved percentage discounts. At the counter the cashier chooses the scheme for a bill; the parent store applies online ones by itself.
 The best (highest) active scheme that matches the item wins. A cashier's own discount up to the scheme's percentage needs
 no approval; anything above it follows the normal discount limits."""
 import datetime as dt
@@ -9,7 +9,7 @@ from .. import db
 
 def active_for(company, on=None, online=False):
     on = on or dt.date.today()
-    sql = '''SELECT id, name, scope, category, school_id, item_id, pct FROM discount_schemes WHERE company=:c AND active=1
+    sql = '''SELECT id, name, scope, category, school_id, item_id, pct, auto FROM discount_schemes WHERE company=:c AND active=1
              AND (valid_from IS NULL OR valid_from <= :d) AND (valid_to IS NULL OR valid_to >= :d)'''
     if online:
         sql += ' AND online=1'

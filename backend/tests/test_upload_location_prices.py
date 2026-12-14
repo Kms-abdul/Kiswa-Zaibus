@@ -50,7 +50,7 @@ def test_location_price_schemes_and_packages(app):
     assert _quote(c, iid)['lines'][0]['rate'] == 500                         # no location: standard price
     assert c.post('/api/pos/quote', json={'company': 'ZE', 'branch_id': 'ZE-KPH', 'lines': [{'item_id': iid, 'qty': 1}]}).status_code == 403
 
-    sql("INSERT INTO discount_schemes (company, name, scope, item_id, pct, active, online) VALUES ('ZE', 'Half price test', 'item', %s, 50, 1, 1)", iid)
+    sql("INSERT INTO discount_schemes (company, name, scope, item_id, pct, active, online, auto) VALUES ('ZE', 'Half price test', 'item', %s, 50, 1, 1, 1)", iid)
     q = _quote(c, iid, 'ZE-MSA')                                              # 50 % on the ₹400 location price
     assert q['lines'][0]['amount'] == 400 and q['lines'][0]['scheme'] == 'Half price test' and q['totals']['discount'] == 600
     assert _quote(c, iid)['lines'][0]['amount'] == 500                       # elsewhere: 50 % of ₹500
@@ -137,3 +137,25 @@ def test_counter_search_shows_only_stock_here(app):
     assert rows and rows[0]['free'] <= 0
     assert ok(c.get(f"/api/items/lookup?code={none['barcode']}&branch=ZE-MSA"))['free'] <= 0
     assert c.get('/api/items?company=ZE&branch=ZE-KPH&in_stock=1').status_code == 403  # another location's stock
+
+
+def test_cashier_types_location_price(app):
+    hq, c = as_user(app, DIRECTOR), None
+    iid = ok(hq.post('/api/items', json={'company': 'ZE', 'name': 'Typed Price Diary', 'category': 'Book', 'class_name': '9', 'price': 500}), 201)['id']
+    ok(hq.post('/api/inventory/opening-stock', json={'company': 'ZE', 'lines': [{'location': 'ZE-MSA', 'item_code': iid, 'qty': 5, 'unit_cost': 200}]}))
+    c = as_user(app, CASHIER)
+    q = ok(c.post('/api/pos/quote', json={'company': 'ZE', 'branch_id': 'ZE-MSA', 'lines': [{'item_id': iid, 'qty': 2, 'price': 433}]}))
+    ln = q['lines'][0]
+    assert float(ln['rate']) == 433 and float(ln['std_rate']) == 500 and float(ln['price_pct']) == 13.4
+    assert float(ln['own_pct']) >= 13.4 and float(q['totals']['location_discount']) == 134
+    if not ln.get('scheme'):
+        assert float(ln['amount']) == 866                              # exactly what the cashier typed, no rounding drift
+    for bad_price in (501, 0, 'abc'):
+        r = c.post('/api/pos/quote', json={'company': 'ZE', 'branch_id': 'ZE-MSA', 'lines': [{'item_id': iid, 'qty': 1, 'price': bad_price}]})
+        assert r.status_code == 400 and r.get_json()['error'] == 'bad_price'
+    # a price far below the standard is a big discount: it follows the cashier's discount limit (held for approval)
+    r = c.post('/api/pos/shift/open', json={'location': 'MSA', 'opening': {'KG': 1000, 'ZE': 500}})
+    assert r.status_code in (201, 409)
+    r = c.post('/api/pos/invoices', json={'branch_id': 'ZE-MSA', 'adm_no': STUDENT, 'lines': [{'item_id': iid, 'qty': 1, 'price': 50}],
+                                          'payments': [{'mode': 'cash', 'amount': 50}]})
+    assert r.status_code == 202, r.get_json()

@@ -98,7 +98,10 @@ function Locations({ edit }: { edit: boolean }) {
       { k: 'series_' + c.code, label: `${c.short_name || c.code} invoice series code`, show: (v: any) => !!v['co_' + c.code], placeholder: 'defaults to the location code' }]),
   ];
   return <Master title="Locations" rows={rows} edit={edit} keyOf={r => r.code} blank={{ type: 'Store' }} specs={specs} save={save} addLabel="Open location" cols={[
-    { key: 'code', label: 'Code' }, { key: 'name', label: 'Location', primary: true }, { key: 'type', label: 'Type' }, { key: 'zone_id', label: 'Zone', hideSmall: true },
+    { key: 'code', label: 'Code' }, { key: 'name', label: 'Location', primary: true }, { key: 'type', label: 'Type' },
+    { key: 'region', label: 'Region', render: (r: any) => { const z = (zones.data?.zones || []).find((x: any) => x.id === r.zone_id);
+        const rg = z && (zones.data?.regions || []).find((x: any) => x.id === z.region_id); return rg ? rg.name : (z?.region_id || ''); } },
+    { key: 'zone_id', label: 'Zone', hideSmall: true },
     { key: 'branches', label: 'Companies', render: (r: any) => (r.branches || []).filter((b: any) => b.active).map((b: any) => `${b.company} (${b.code})`).join(', ') || '—' },
     { key: 'active', label: 'Status', render: (r: any) => (r.active ? <Pill s="Open" tone="ok" /> : <Pill s={`Closed ${day(r.closed_on)}`} tone="bad" />) }]}
     extra={(v, isNew) => (!isNew && !v.active ? <p className="note">Closed {day(v.closed_on)}: {v.closed_reason}</p> : null)}
@@ -236,15 +239,15 @@ function Schemes({ edit }: { edit: boolean }) {
     { key: 'name', label: 'Scheme', primary: true }, { key: 'company', label: 'Co', render: (r: any) => co(r.company) },
     { key: 'scope', label: 'Applies to', render: (r: any) => ({ all: 'All items', category: r.category, school: 'School ' + r.school_id, item: r.item_id } as any)[r.scope] },
     { key: 'pct', label: 'Discount', align: 'r', render: (r: any) => r.pct + '%' }, { key: 'valid', label: 'Period', hideSmall: true, render: (r: any) => `${day(r.valid_from)} – ${day(r.valid_to)}` },
-    { key: 'active', label: 'Status', render: (r: any) => yes(r.active) }]}
+    { key: 'auto', label: 'At the counter', render: (r: any) => (r.auto ? <Pill s="Automatic" tone="info" /> : 'Cashier chooses') }, { key: 'active', label: 'Status', render: (r: any) => yes(r.active) }]}
     specs={[{ k: 'company', label: 'Company', type: 'select', required: true, lockOnEdit: true, options: (org?.companies || []).map(c => [c.code, c.name]) }, { k: 'name', label: 'Scheme name', required: true },
       { k: 'scope', label: 'Applies to', type: 'select', required: true, options: [['all', 'All items'], ['category', 'One category'], ['school', 'One school'], ['item', 'One item']] },
       { k: 'category', label: 'Category', type: 'select', show: v => v.scope === 'category', options: (cats.data || []).map(c => [c.name, `${c.company} · ${c.name}`]) },
       { k: 'school_id', label: 'School', type: 'select', show: v => v.scope === 'school', options: (schools.data || []).map(s => [s.id, s.name]) },
       { k: 'item_id', label: 'Item code', show: v => v.scope === 'item', placeholder: 'e.g. KG-MSA-TIE-Std' }, { k: 'pct', label: 'Discount %', type: 'number', required: true },
-      { k: 'valid_from', label: 'From', type: 'date' }, { k: 'valid_to', label: 'To', type: 'date' }, { k: 'online', label: 'Also in the parent online store', type: 'check' },
+      { k: 'valid_from', label: 'From', type: 'date' }, { k: 'valid_to', label: 'To', type: 'date' }, { k: 'auto', label: 'Apply automatically at the counter (otherwise the cashier chooses it on the bill)', type: 'check' }, { k: 'online', label: 'Also in the parent online store', type: 'check' },
       { k: 'active', label: 'Active', type: 'check' }]}
-    extra={() => <p className="muted">The best matching scheme is applied automatically at the counter (not on MSEA-sponsored issues). A cashier may give more only within their discount limit.</p>}
+    extra={() => <p className="muted">At the counter a scheme applies when the cashier chooses it on the bill, or by itself when “Apply automatically” is ticked (never on MSEA-sponsored issues). A cashier may give more only within their discount limit.</p>}
     save={(v, n) => reload(l, n ? api('/setup/schemes', { body: v }) : api(`/setup/schemes/${v.id}`, { method: 'PUT', body: v }))} />;
 }
 

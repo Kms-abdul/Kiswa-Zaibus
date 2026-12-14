@@ -24,8 +24,12 @@ def stock_list():
     where, p = scope_sql(u, 's.branch_id')
     cost = ', i.cost, ROUND(s.qty*i.cost,2) AS value' if can(u, 'cost', 'inv') else ''
     sql = f'''SELECT s.branch_id, s.item_id, i.name, i.category, i.size, i.class_name, s.qty, s.reserved, s.qty - s.reserved AS free,
-                     i.reorder_level, i.price{cost}
-              FROM stock_balance s JOIN items i ON i.id=s.item_id WHERE {where} AND i.company IN :c'''
+                     i.reorder_level, i.price{cost}, bt.named, bt.list AS batch_list
+              FROM stock_balance s JOIN items i ON i.id=s.item_id
+              LEFT JOIN (SELECT branch_id, item_id, SUM(qty) AS named,
+                                GROUP_CONCAT(CONCAT(batch, ': ', qty) ORDER BY first_in, batch SEPARATOR ' · ') AS list
+                         FROM stock_batches WHERE qty <> 0 GROUP BY branch_id, item_id) bt ON bt.branch_id=s.branch_id AND bt.item_id=s.item_id
+              WHERE {where} AND i.company IN :c'''
     p['c'] = _cos()
     if br:
         sql += ' AND s.branch_id=:b'
@@ -38,7 +42,12 @@ def stock_list():
         sql += ' AND i.reorder_level > 0 AND s.qty <= i.reorder_level'
     if request.args.get('nonzero', '1') == '1':
         sql += ' AND (s.qty <> 0 OR s.reserved <> 0)'
-    return jsonify(db.clean(db.q(sql + ' ORDER BY s.branch_id, i.category, i.name LIMIT 2000', **p)))
+    rows = db.clean(db.q(sql + ' ORDER BY s.branch_id, i.category, i.name LIMIT 2000', **p))
+    for r in rows:                                  # batch: "2025-26: 4 · 2026-27: 6 · No batch: 2" (blank when nothing has a batch)
+        named, lst = int(r.pop('named') or 0), r.pop('batch_list')
+        rest = int(r['qty'] or 0) - named
+        r['batch'] = ((lst or '') + (f' · No batch: {rest}' if rest > 0 else '')) if lst else ''
+    return jsonify(rows)
 
 
 @bp.get('/ledger')
@@ -63,7 +72,9 @@ def stock_batches():
     """Stock of one item at one location by batch (edition / year), oldest first; batch null = stock without a batch."""
     from ..services import stock
     br, iid = request.args.get('branch'), request.args.get('item')
-    if not br or not in_scope(g.user, br):
+    if not br or not iid:
+        raise bad('Choose the location and the item.', 'invalid')
+    if not in_scope(g.user, br):
         raise denied('This location is outside your access.', 'out_of_scope')
     return jsonify(stock.batches(br, iid))
 

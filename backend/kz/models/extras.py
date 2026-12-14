@@ -25,6 +25,7 @@ class DiscountScheme(Base):
     valid_from: Mapped[Optional[dt.date]]
     valid_to: Mapped[Optional[dt.date]]
     online: Mapped[bool] = mapped_column(server_default=text('1'))        # also applies in the parent store
+    auto: Mapped[bool] = mapped_column(server_default=text('0'))          # applied by itself at the counter; else the cashier chooses it
     active: Mapped[bool] = mapped_column(server_default=text('1'))
     created_by: Mapped[Optional[str]] = mapped_column(String(16))
     created_at: Mapped[dt.datetime] = created_at()

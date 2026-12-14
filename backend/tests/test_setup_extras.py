@@ -71,7 +71,15 @@ def test_package_and_category_setup(app):
 def test_discount_scheme_applies_without_approval(app):
     d = as_user(app, DIRECTOR)
     ok(d.post('/api/setup/schemes', json={'company': 'KG', 'name': 'Tie festival 10%', 'scope': 'category', 'category': 'Tie', 'pct': 10}), 201)
+    sid = sql('SELECT id FROM discount_schemes WHERE name=%s', 'Tie festival 10%')[0]['id']
     c = as_user(app, CASHIER)
+    assert any(x['id'] == sid for x in ok(c.get('/api/pos/schemes?company=KG')))          # offered at the counter
+    q = ok(c.post('/api/pos/quote', json={'company': 'KG', 'lines': [{'item_id': 'KG-MSA-TIE-Std', 'qty': 1}]}))
+    assert q['lines'][0]['scheme'] is None and q['lines'][0]['disc_pct'] == 0           # not applied until the cashier chooses it
+    q = ok(c.post('/api/pos/quote', json={'company': 'KG', 'scheme_id': sid, 'lines': [{'item_id': 'KG-MSA-TIE-Std', 'qty': 1}]}))
+    assert q['lines'][0]['scheme'] == 'Tie festival 10%' and q['lines'][0]['disc_pct'] == 10
+    assert c.post('/api/pos/quote', json={'company': 'KG', 'scheme_id': 999999, 'lines': [{'item_id': 'KG-MSA-TIE-Std', 'qty': 1}]}).status_code == 400
+    ok(d.put(f'/api/setup/schemes/{sid}', json={'auto': True}))                         # "apply automatically": no choice needed
     q = ok(c.post('/api/pos/quote', json={'company': 'KG', 'lines': [{'item_id': 'KG-MSA-TIE-Std', 'qty': 1}]}))
     assert q['lines'][0]['scheme'] == 'Tie festival 10%' and q['lines'][0]['disc_pct'] == 10
     sp = ok(c.post('/api/pos/quote', json={'company': 'KG', 'sponsored': True, 'lines': [{'item_id': 'KG-MSA-TIE-Std', 'qty': 1}]}))
@@ -82,7 +90,6 @@ def test_discount_scheme_applies_without_approval(app):
     inv = ok(c.post('/api/pos/invoices', json={'branch_id': 'KG-MSA', 'adm_no': STUDENT, 'lines': [{'item_id': 'KG-MSA-TIE-Std', 'qty': 1}],
                                                'payments': [{'mode': 'cash', 'amount': total}]}), 201)
     assert inv['lines'][0]['disc_pct'] == 10                     # posted, not held for approval
-    sid = sql('SELECT id FROM discount_schemes WHERE name=%s', 'Tie festival 10%')[0]['id']
     ok(d.put(f'/api/setup/schemes/{sid}', json={'active': False}))
 
 

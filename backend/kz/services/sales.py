@@ -66,13 +66,20 @@ def totals(lines):
             'round_off': money(total - taxable - tax), 'total': money(total)}
 
 
-def quote(company, lines, schemes=True, branch_id=None):
+def quote(company, lines, schemes=True, branch_id=None, scheme_id=None):
     """Price a cart without posting (used by the POS screen). Each line starts at the location's price (branch_id), then
     with schemes=True (not for MSEA-sponsored issues) gets the best active discount scheme; a package line gets the bigger of
     its package discount and the scheme, never both. The cashier may give more, which then follows the discount limits
     (see post_invoice)."""
     from . import schemes as sch
-    active = sch.active_for(company) if schemes else []
+    # schemes marked auto apply by themselves; any other scheme applies only when the cashier chooses it for the bill (scheme_id)
+    active = []
+    if schemes:
+        today_s = sch.active_for(company)
+        chosen = scheme_id not in (None, '', 0)
+        if chosen and not any(str(x['id']) == str(scheme_id) for x in today_s):
+            raise bad('That discount scheme is not active today. Choose another.', 'unknown_scheme')
+        active = [x for x in today_s if x.get('auto') or (chosen and str(x['id']) == str(scheme_id))]
     priced = []
     if not isinstance(lines, list) or not all(isinstance(x, dict) for x in lines):
         raise bad('Bill lines must be a list of items.', 'invalid_input')
@@ -86,12 +93,27 @@ def quote(company, lines, schemes=True, branch_id=None):
         d = Decimal(str(ln.get('disc_pct') or 0))
         if d < 0 or d > 100:
             raise bad('Discount must be between 0 and 100%.', 'bad_discount')
+        rate = base = local_price(it, branch_id)          # base: the approved price here (standard, or an approved location price)
+        if ln.get('price') not in (None, ''):          # the price the cashier charges at this location (per piece, incl. GST)
+            try:
+                rate = money(Decimal(str(ln['price'])))
+            except Exception:
+                raise bad(f'Enter a valid price for {it.name}.', 'bad_price')
+            if rate <= 0 or rate > money(Decimal(str(it.price))):
+                raise bad(f'Price for {it.name} must be between Rs 1 and the standard price Rs {money(Decimal(str(it.price)))}.', 'bad_price', item=it.id)
         spct, sname = sch.best(it, active) if active else (Decimal(0), None)
         if ln.get('package_name'):      # a package's own discount is pre-approved like a scheme; the bigger of the two applies
             pd = Decimal(str(db.val('SELECT disc_pct FROM packages WHERE company=:c AND name=:n AND active=1', c=company, n=ln['package_name']) or 0))
             if pd > spct:
                 spct, sname = pd, f"{ln['package_name']} package"
-        priced.append(dict(price_line(it, q, max(d, spct), local_price(it, branch_id)), package_name=ln.get('package_name'), scheme=sname, scheme_pct=spct))
+        pl = price_line(it, q, max(d, spct), rate)
+        # the cashier's own discount against the standard price (a lower price and/or a Disc % above the scheme); this is what
+        # the discount limits check. A scheme or package discount is pre-approved.
+        std = Decimal(str(it.price))
+        own = Decimal(1) - (rate / Decimal(str(base))) * (Decimal(1) - (d / 100 if d > spct else Decimal(0)))
+        pl['own_pct'] = (own * 100).quantize(Decimal('0.01')) if own > 0 else Decimal(0)
+        pl['price_pct'] = ((std - rate) / std * 100).quantize(Decimal('0.01'))
+        priced.append(dict(pl, package_name=ln.get('package_name'), scheme=sname, scheme_pct=spct))
     return priced, totals(priced)
 
 
@@ -174,7 +196,7 @@ def _sale_batch(branch_id, ln, raw, dq):
 
 
 def post_invoice(d, *, approved=None):
-    """d: {branch_id, adm_no?, customer_id?, lines:[{item_id, qty, disc_pct?, delivered_qty?, package_name?}],
+    """d: {branch_id, adm_no?, customer_id?, lines:[{item_id, qty, price?, disc_pct?, delivered_qty?, package_name?, batch?}],
            payments:[{mode, amount, ref?}], voucher_no?, pending_reason?, place_of_supply?, counter?,
            stock_override_reason?}
     approved: {'by': name, 'approval_no': ...} when called from an approval handler (skips limit checks).
@@ -208,7 +230,7 @@ def post_invoice(d, *, approved=None):
     else:
         raise bad("Select the student. Every counter bill must carry the student's admission number.", 'student_required')
 
-    lines, tot = quote(co, d.get('lines') or [], schemes=voucher is None, branch_id=b['id'])
+    lines, tot = quote(co, d.get('lines') or [], schemes=voucher is None, branch_id=b['id'], scheme_id=d.get('scheme_id'))
     if not lines:
         raise bad('Add at least one item.', 'no_lines')
     delivered = []
@@ -278,7 +300,7 @@ def post_invoice(d, *, approved=None):
     if cash_in and not shift and not approved:
         raise conflict('Open your cash shift before taking cash.', 'shift_required')
     # a discount up to the line's scheme percentage is pre-approved; only discounts above it go through the limits
-    max_disc = max((ln['disc_pct'] for ln in lines if ln['disc_pct'] > ln.get('scheme_pct', 0)), default=Decimal(0))
+    max_disc = max((ln.get('own_pct', Decimal(0)) for ln in lines), default=Decimal(0))
     short = []
     for ln, dq in zip(lines, delivered):
         if dq and stock.available(b['id'], ln['item_id']) < dq:

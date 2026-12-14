@@ -7,7 +7,15 @@ import { co as coName, inr } from '../format';
 import { Btn, ConfirmBtn, ErrorNote, Field, ItemSearch, Kv, Modal, Page, Panel, Pill, StudentSearch, Tabs, useAction, useLoad, useToast } from '../ui/kit';
 import InvoiceView from './InvoiceView';
 
+/** The cashier's price for a line, when typed and lower than the standard price. */
+const sellOf = (l: { sell?: string; price: number }) => {
+  const v = Number(l.sell);
+  return l.sell && v > 0 && v < l.price ? v : undefined;
+};
+
 type Line = { item_id: string; name: string; size?: string; price: number; qty: number; disc_pct: number; later: boolean; package_name?: string; unpriced?: boolean;
+  /** the price the cashier charges here (text as typed); blank = standard price */
+  sell?: string;
   /** batches in stock here; batch: the one chosen (null = stock without a batch, undefined = not chosen yet) */
   batches?: { batch: string | null; qty: number }[]; batch?: string | null };
 type Pay = { mode: string; amount: string; ref: string };
@@ -35,18 +43,20 @@ export default function Pos() {
   const [done, setDone] = useState<any>(null);
   const [pkgOpen, setPkgOpen] = useState(false);
   const [allItems, setAllItems] = useState(false);
+  const [schemeId, setSchemeId] = useState('');
+  const { data: schemes } = useLoad<any[]>(() => (company ? api(`/pos/schemes?company=${company}`) : Promise.resolve([])), [company]);
   const [run, busy] = useAction();
 
-  useEffect(() => { setLines([]); setQuote(null); setVoucher(null); }, [company]);
+  useEffect(() => { setLines([]); setQuote(null); setVoucher(null); setSchemeId(''); }, [company]);
   useEffect(() => {
     const priced = lines.filter(l => !l.unpriced);
     if (!priced.length) { setQuote(null); return; }
     const t = setTimeout(() => {
-      api('/pos/quote', { body: { company, branch_id: branch?.id, sponsored: !!voucher, lines: priced.map(l => ({ item_id: l.item_id, qty: l.qty, disc_pct: l.disc_pct, package_name: l.package_name })) } })
+      api('/pos/quote', { body: { company, branch_id: branch?.id, sponsored: !!voucher, scheme_id: schemeId || undefined, lines: priced.map(l => ({ item_id: l.item_id, qty: l.qty, disc_pct: l.disc_pct, package_name: l.package_name, price: sellOf(l) })) } })
         .then(q => { setQuote(q); setErr(''); }).catch(e => setErr(errText(e)));
     }, 200);
     return () => clearTimeout(t);
-  }, [lines, company, voucher, branch?.id]);
+  }, [lines, company, voucher, branch?.id, schemeId]);
   const total = quote?.totals?.total || 0;
   // voucher bill: MSEA pays its percentage (up to what is left on the voucher), the parent pays the rest now
   const mseaPart = voucher ? Math.round(Math.min(total * (voucher.pay_pct != null ? Number(voucher.pay_pct) : 100) / 100,
@@ -119,7 +129,7 @@ export default function Pos() {
     setErr('');
     if (!branch) { setErr('Choose a working location where this company sells.'); return; }
     const body: any = {
-      branch_id: branch.id, lines: lines.map(l => ({ item_id: l.item_id, qty: l.qty, disc_pct: l.disc_pct, delivered_qty: l.later ? 0 : l.qty, package_name: l.package_name,
+      branch_id: branch.id, scheme_id: schemeId || undefined, lines: lines.map(l => ({ item_id: l.item_id, qty: l.qty, disc_pct: l.disc_pct, delivered_qty: l.later ? 0 : l.qty, package_name: l.package_name, price: sellOf(l),
                                                      batch: l.batch === undefined ? undefined : (l.batch ?? '') })),
       pending_reason: pendingReason || undefined, stock_override_reason: needOverride ? overrideReason : undefined,
     };
@@ -157,7 +167,15 @@ export default function Pos() {
           <Panel title="Items">
             <ItemSearch company={company} branch={branch?.id} inStock={!allItems} onPick={it => { add(it); focus('Find item'); }}
               placeholder={allItems ? 'All items of the company (out-of-stock ones are delivered later)' : `Items in stock at ${branch?.name || 'this location'}: scan or type the name (F3)`} />
-            <label className="check small"><input type="checkbox" checked={allItems} onChange={e => setAllItems(e.target.checked)} />Show all items (to bill an out-of-stock item for later delivery)</label>
+            <div className="row">
+              <label className="check small grow"><input type="checkbox" checked={allItems} onChange={e => setAllItems(e.target.checked)} />Show all items (to bill an out-of-stock item for later delivery)</label>
+              {!voucher && (schemes || []).some(x => !x.auto) && <label className="disc">Discount scheme
+                <select value={schemeId} onChange={e => setSchemeId(e.target.value)} aria-label="Discount scheme">
+                  <option value="">None</option>
+                  {(schemes || []).filter(x => !x.auto).map(x => <option key={x.id} value={x.id}>{x.name} · {Number(x.pct)}%</option>)}
+                </select></label>}
+            </div>
+            {schemeId && quote?.lines && !quote.lines.some((x: any) => x.scheme) && <p className="muted small">The chosen scheme does not cover any item on this bill.</p>}
             {lines.length === 0 ? <p className="empty">Scan or search items to add them. A package adds a full uniform or book set at once.</p> : (
               <ul className="cart">{lines.map((l, i) => {
                 const q = quote?.lines?.length === lines.length ? quote.lines[i] : null;
@@ -167,7 +185,11 @@ export default function Pos() {
                     {q?.scheme && Number(q.disc_pct) > 0 && <Pill s={`${q.scheme} · ${Number(q.disc_pct)}% off`} tone="ok" />}</div>
                   <div className="cart-ctrl">
                     <div className="qty"><button onClick={() => upd(i, { qty: Math.max(1, l.qty - 1) })} aria-label="Less">−</button><input inputMode="numeric" value={l.qty} onChange={e => upd(i, { qty: Math.max(1, Number(e.target.value) || 1) })} aria-label="Quantity" /><button onClick={() => upd(i, { qty: l.qty + 1 })} aria-label="More">+</button></div>
-                    <label className="disc">Disc %<input inputMode="decimal" value={l.disc_pct || ''} onChange={e => upd(i, { disc_pct: Math.min(100, Number(e.target.value) || 0) })} /></label>
+                    <label className="disc">Price ₹<input inputMode="decimal" value={l.sell ?? ''} placeholder={String(l.price)} aria-label="Price here"
+                      title={`Standard price ${inr(l.price)}. Type the price charged at this location; the discount % is worked out.`}
+                      onChange={e => upd(i, { sell: e.target.value.replace(/[^\d.]/g, ''), disc_pct: 0 })} /></label>
+                    <label className="disc">Disc %<input inputMode="decimal" value={sellOf(l) != null ? (q?.price_pct != null ? Number(q.price_pct) : '') : (l.disc_pct || '')}
+                      onChange={e => upd(i, { sell: undefined, disc_pct: Math.min(100, Number(e.target.value) || 0) })} /></label>
                     {(l.batches?.length || 0) > 1 && !l.later && (
                       <label className={'disc' + (l.batch === undefined ? ' need' : '')}>Batch
                         <select value={l.batch === undefined ? '?' : (l.batch ?? '')} onChange={e => upd(i, { batch: e.target.value === '?' ? undefined : (e.target.value || null) })} aria-label="Batch">

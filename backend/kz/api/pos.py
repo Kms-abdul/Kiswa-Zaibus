@@ -30,7 +30,7 @@ def quote():
     if br:
         if not in_scope(g.user, br):
             raise denied('This location is outside your access.', 'out_of_scope')
-    lines, tot = sales.quote(d.get('company'), d.get('lines') or [], schemes=not d.get('sponsored'), branch_id=br)
+    lines, tot = sales.quote(d.get('company'), d.get('lines') or [], schemes=not d.get('sponsored'), branch_id=br, scheme_id=d.get('scheme_id'))
     return jsonify({'lines': db.clean(lines), 'totals': db.clean(tot)})
 
 
@@ -169,3 +169,14 @@ def shifts():
 
 def _cannot():
     raise denied()
+
+
+@bp.get('/schemes')
+@login_required
+def counter_schemes():
+    """Discount schemes active today for a company, for the cashier to choose from."""
+    from ..services import schemes as sch
+    co = request.args.get('company')
+    if not co or co not in (g.user.get('companies') or []):
+        return jsonify([])
+    return jsonify(db.clean(sch.active_for(co)))

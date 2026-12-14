@@ -669,7 +669,7 @@ def _scheme_fields(d, co):
         raise bad('Scheme discount must be more than 0 and at most 50%.', 'bad_discount')
     f = {'scope': scope, 'pct': pct, 'category': None, 'school_id': None, 'item_id': None,
          'valid_from': parse_date(d['valid_from']) if d.get('valid_from') else None, 'valid_to': parse_date(d['valid_to']) if d.get('valid_to') else None,
-         'online': bool(d.get('online', True)), 'active': bool(d.get('active', True))}
+         'online': bool(d.get('online', True)), 'auto': bool(d.get('auto', False)), 'active': bool(d.get('active', True))}
     if f['valid_from'] and f['valid_to'] and f['valid_to'] < f['valid_from']:
         raise bad('End date is before the start date.', 'bad_date')
     if scope == 'category':
