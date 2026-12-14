@@ -30,14 +30,29 @@ BLOCKED_STUDENT_STATUSES = ('Transferred', 'Left', 'Inactive', 'Cancelled')
 
 
 # ---------------------------------------------------------------- pricing
-def price_line(it, qty, disc_pct=0):
-    rate = Decimal(str(it.price))
+def local_price(it, branch_id):
+    """The price at this location: its approved location price when lower than the standard price, else the standard price."""
+    std = Decimal(str(it.price))
+    if branch_id:
+        p = db.val('SELECT price FROM item_prices WHERE item_id=:i AND branch_id=:b', i=it.id, b=branch_id)
+        if p is not None and Decimal(str(p)) < std:
+            return money(Decimal(str(p)))
+    return money(std)
+
+
+def price_line(it, qty, disc_pct=0, rate=None):
+    """rate: the location price (default: the standard price). The percentage discount applies on that rate; the gap to the
+    standard price is the location discount, shown on the bill and counted in the bill's discount."""
+    std = money(Decimal(str(it.price)))
+    rate = money(Decimal(str(rate))) if rate is not None else std
     gst = Decimal(str(it.gst_rate))
     net = money(rate * qty * (1 - Decimal(str(disc_pct or 0)) / 100))
     taxable = money(net / (1 + gst / 100))
+    lower = rate < std
     return {'item_id': it.id, 'description': it.name + (f' ({it.size})' if it.size and it.size != 'Std' else ''), 'hsn': it.hsn, 'qty': qty,
-            'rate': money(rate), 'disc_pct': Decimal(str(disc_pct or 0)), 'gst_rate': gst, 'taxable': taxable, 'tax': money(net - taxable),
-            'amount': net, 'gross': money(rate * qty)}
+            'rate': rate, 'std_rate': std if lower else None, 'loc_disc': money((std - rate) * qty) if lower else Decimal(0),
+            'disc_pct': Decimal(str(disc_pct or 0)), 'gst_rate': gst, 'taxable': taxable, 'tax': money(net - taxable),
+            'amount': net, 'gross': money((std if lower else rate) * qty)}
 
 
 def totals(lines):
@@ -46,14 +61,16 @@ def totals(lines):
     taxable = sum((ln['taxable'] for ln in lines), Decimal(0))
     tax = sum((ln['tax'] for ln in lines), Decimal(0))
     total = rupee(taxable + tax)
-    return {'gross': money(gross), 'discount': money(gross - net), 'taxable': money(taxable), 'tax': money(tax),
+    loc = sum((ln.get('loc_disc') or Decimal(0) for ln in lines), Decimal(0))
+    return {'gross': money(gross), 'discount': money(gross - net), 'location_discount': money(loc), 'taxable': money(taxable), 'tax': money(tax),
             'round_off': money(total - taxable - tax), 'total': money(total)}
 
 
-def quote(company, lines, schemes=True):
-    """Price a cart without posting (used by the POS screen). With schemes=True (not for MSEA-sponsored issues) each
-    line that is not part of a package gets the best active discount scheme; the cashier may give more, which then
-    follows the discount limits (see post_invoice)."""
+def quote(company, lines, schemes=True, branch_id=None):
+    """Price a cart without posting (used by the POS screen). Each line starts at the location's price (branch_id), then
+    with schemes=True (not for MSEA-sponsored issues) gets the best active discount scheme; a package line gets the bigger of
+    its package discount and the scheme, never both. The cashier may give more, which then follows the discount limits
+    (see post_invoice)."""
     from . import schemes as sch
     active = sch.active_for(company) if schemes else []
     priced = []
@@ -69,12 +86,12 @@ def quote(company, lines, schemes=True):
         d = Decimal(str(ln.get('disc_pct') or 0))
         if d < 0 or d > 100:
             raise bad('Discount must be between 0 and 100%.', 'bad_discount')
-        if ln.get('package_name'):      # a package's own discount is pre-approved like a scheme
-            pd = db.val('SELECT disc_pct FROM packages WHERE company=:c AND name=:n AND active=1', c=company, n=ln['package_name'])
-            spct, sname = Decimal(str(pd or 0)), (f"{ln['package_name']} package" if pd else None)
-        else:
-            spct, sname = sch.best(it, active) if active else (Decimal(0), None)
-        priced.append(dict(price_line(it, q, max(d, spct)), package_name=ln.get('package_name'), scheme=sname, scheme_pct=spct))
+        spct, sname = sch.best(it, active) if active else (Decimal(0), None)
+        if ln.get('package_name'):      # a package's own discount is pre-approved like a scheme; the bigger of the two applies
+            pd = Decimal(str(db.val('SELECT disc_pct FROM packages WHERE company=:c AND name=:n AND active=1', c=company, n=ln['package_name']) or 0))
+            if pd > spct:
+                spct, sname = pd, f"{ln['package_name']} package"
+        priced.append(dict(price_line(it, q, max(d, spct), local_price(it, branch_id)), package_name=ln.get('package_name'), scheme=sname, scheme_pct=spct))
     return priced, totals(priced)
 
 
@@ -176,7 +193,7 @@ def post_invoice(d, *, approved=None):
     else:
         raise bad("Select the student. Every counter bill must carry the student's admission number.", 'student_required')
 
-    lines, tot = quote(co, d.get('lines') or [], schemes=voucher is None)
+    lines, tot = quote(co, d.get('lines') or [], schemes=voucher is None, branch_id=b['id'])
     if not lines:
         raise bad('Add at least one item.', 'no_lines')
     delivered = []
@@ -287,7 +304,7 @@ def post_invoice(d, *, approved=None):
     for n, (ln, dq) in enumerate(zip(lines, delivered), 1):
         it = item(ln['item_id'])
         inv.lines.append(InvoiceLine(line_no=n, item_id=it.id, description=ln['description'], hsn=ln['hsn'], qty=ln['qty'], rate=ln['rate'],
-                                     disc_pct=ln['disc_pct'], gst_rate=ln['gst_rate'], taxable=ln['taxable'], tax=ln['tax'], amount=ln['amount'],
+                                     std_rate=ln.get('std_rate'), disc_pct=ln['disc_pct'], gst_rate=ln['gst_rate'], taxable=ln['taxable'], tax=ln['tax'], amount=ln['amount'],
                                      unit_cost=it.cost, delivered_qty=dq, package_name=ln.get('package_name')))
         cost += Decimal(str(it.cost)) * dq
     for n, p in enumerate(pays, 1):

@@ -57,6 +57,13 @@ STOCK_COLS = [
     ('qty', 'Quantity', True, 'Whole number on hand at that location.'),
     ('unit_cost', 'Unit cost', True, 'Cost per unit in rupees, excluding GST.'),
 ] + ITEM_COLS
+PRICE_COLS = [
+    ('item_code', 'Item code', True, 'Item code, e.g. ZE-0002. The template lists every active item; copy a row for more locations.'),
+    ('name', 'Item', False, 'For reference only.'),
+    ('standard', 'Standard price', False, 'For reference only. Change it with Price change on the Items screen.'),
+    ('location', 'Location', True, 'Branch code from the list, e.g. ZE-MN. Rows without a location are ignored.'),
+    ('price', 'Location price', True, 'Rupees including GST, lower than the standard price. 0 = back to the standard price.'),
+]
 
 
 def _norm(h):
@@ -83,7 +90,7 @@ def template(company, kind):
     from openpyxl.utils import get_column_letter
     from openpyxl.worksheet.datavalidation import DataValidation
 
-    cols = ITEM_COLS if kind == 'items' else STOCK_COLS
+    cols = {'items': ITEM_COLS, 'stock': STOCK_COLS, 'prices': PRICE_COLS}[kind]
     co_name = db.val('SELECT name FROM companies WHERE code=:c', c=company) or company
     lists = {
         'category': [r['name'] for r in db.q('SELECT name FROM item_categories WHERE company=:c ORDER BY name', c=company)],
@@ -91,12 +98,14 @@ def template(company, kind):
         'school_id': [r['id'] for r in db.q('SELECT id FROM schools ORDER BY id')],
         'supplier_id': [r['id'] for r in db.q('SELECT id FROM suppliers WHERE company=:c AND active=1 ORDER BY id', c=company)],
     }
-    if kind == 'stock':
+    if kind == 'prices':
+        lists = {}
+    if kind in ('stock', 'prices'):
         lists['location'] = [r['id'] for r in db.q('SELECT b.id FROM branches b JOIN locations l ON l.code=b.location '
                                                     'WHERE b.company=:c AND b.active=1 AND l.active=1 ORDER BY b.id', c=company)]
     wb = Workbook()
     ws = wb.active
-    ws.title = 'Items' if kind == 'items' else 'Opening stock'
+    ws.title = {'items': 'Items', 'stock': 'Opening stock', 'prices': 'Location prices'}[kind]
     ws.append([head + (' *' if req else '') for _, head, req, _ in cols])
     for i, (key, head, req, note) in enumerate(cols, 1):
         c = ws.cell(row=1, column=i)
@@ -108,6 +117,9 @@ def template(company, kind):
         ws.column_dimensions[get_column_letter(i)].width = max(12, min(30, len(head) + 6))
     ws.row_dimensions[1].height = 30
     ws.freeze_panes = 'A2'
+    if kind == 'prices':
+        for r in db.q('SELECT id, name, size, class_name, subject, price FROM items WHERE company=:c AND active=1 AND price > 0 ORDER BY category, name, size', c=company):
+            ws.append([r['id'], ' · '.join(str(r[k]) for k in ('name', 'size', 'class_name', 'subject') if r[k]), float(r['price']), None, None])
 
     ls = wb.create_sheet('Lists')
     for j, (key, values) in enumerate(lists.items(), 1):
@@ -125,15 +137,24 @@ def template(company, kind):
             dv.add(f'{get_column_letter(col)}2:{get_column_letter(col)}{MAX_ROWS + 1}')
 
     info = wb.create_sheet('Instructions', 0)
-    lines = [f'{co_name}: {"items upload" if kind == "items" else "opening stock upload"}', '',
+    what = {'items': 'items upload', 'stock': 'opening stock upload', 'prices': 'location prices'}[kind]
+    lines = [f'{co_name}: {what}', '',
              'Fill one row per item on the first sheet. Columns marked * (dark red) are required.',
              'Hover a column heading to see what it expects. Dropdowns come from the Lists sheet.',
              'Do not rename, move or delete the column headings. Delete the example rows you do not need.',
              f'Up to {MAX_ROWS} rows per file. Save as .xlsx (or .csv) and upload it on the '
-             + ('Items screen → Upload items.' if kind == 'items' else 'Stock screen → Opening stock → Upload.'),
+             + {'items': 'Items screen → Upload items.', 'stock': 'Stock screen → Opening stock → Upload.',
+                'prices': 'Items screen → Location prices.'}[kind],
              '"Check file" shows every row\'s result and saves nothing. "Import" saves only when every row is correct.',
              'Rows that already exist are skipped, so you can upload the same file again safely.']
-    if kind == 'items':
+    if kind == 'prices':
+        lines = lines[:4] + ['Every active item is listed with its standard price. Fill Location and Location price on the rows you need;',
+                             'rows left without a location are ignored. Copy a row to give the same item a price at another location.',
+                             'A location price must be lower than the standard price. 0 puts the location back on the standard price.',
+                             'All the rows are sent as one price-change request; the prices apply once it is approved.',
+                             'At the counter the bill shows the standard price and the difference as a location discount;',
+                             'discount schemes then apply on the location price.']
+    elif kind == 'items':
         lines += ['', 'Duplicates: an item with the same name, size, colour, gender, class, subject and school already in the system',
                   '(ignoring capitals, spaces and punctuation: "Hindi TextBooks" = "hindi text books") is skipped, not added twice.']
     else:
@@ -165,7 +186,8 @@ def read_rows(filename, data, cols):
             wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
         except Exception:
             raise bad('This file could not be opened as Excel. Save it as .xlsx and try again.', 'bad_file')
-        ws = next((wb[s] for s in wb.sheetnames if s.lower() in ('items', 'opening stock')), None) or wb[wb.sheetnames[0]]
+        ws = (next((wb[s] for s in wb.sheetnames if s.lower() in ('items', 'opening stock', 'location prices')), None)
+              or next((wb[s] for s in wb.sheetnames if s.lower() not in ('instructions', 'lists')), None) or wb[wb.sheetnames[0]])
         raw = list(ws.iter_rows(values_only=True))
     elif name.endswith('.csv'):
         raw = list(csv.reader(io.StringIO(data.decode('utf-8-sig', errors='replace'))))
@@ -436,3 +458,48 @@ def parse_date(s):
         return dt.date.fromisoformat(str(s)[:10])
     except ValueError:
         raise bad('Give the date as YYYY-MM-DD.', 'bad_date')
+
+
+# ---------------------------------------------------------------- location prices upload
+def location_prices(company, filename, data):
+    """-> (report, price-change rows grouped as {id, price, branches}). Rows without a location are ignored (the template lists every item)."""
+    raw = read_rows(filename, data, PRICE_COLS)
+    branches = {r['id'] for r in db.q('SELECT b.id FROM branches b JOIN locations l ON l.code=b.location WHERE b.company=:c AND b.active=1 AND l.active=1', c=company)}
+    out, seen, groups = [], {}, {}
+    for n, row in raw:
+        if not str(row.get('location') or '').strip():
+            continue
+        rec = {'row': n, 'item': str(row.get('name') or row.get('item_code') or '')}
+        try:
+            code = str(row.get('item_code') or '').strip()
+            it = db.one('SELECT id, name, size, class_name, subject, price, company FROM items WHERE id=:i', i=code) if code else None
+            if not it or it['company'] != company:
+                raise bad(f'Item code {code or "(empty)"} does not exist for this company.', 'unknown_item')
+            rec.update(item=_label(it), item_id=it['id'])
+            br = str(row['location']).strip().upper()
+            if br not in branches:
+                raise bad(f'Location {br} is not an open location of this company (see the Lists sheet).', 'unknown_branch')
+            rec['location'] = br
+            std = Decimal(str(it['price']))
+            p = _amount(row.get('price') if row.get('price') is not None else 0, 'Location price')
+            if p and p >= std:
+                raise bad(f'Rs {p} is not lower than the standard price Rs {std}.', 'bad_price')
+            if (it['id'], br) in seen:
+                raise bad(f'Same item and location as row {seen[(it["id"], br)]}.', 'duplicate_in_file')
+            seen[(it['id'], br)] = n
+            cur = db.val('SELECT price FROM item_prices WHERE item_id=:i AND branch_id=:b', i=it['id'], b=br)
+            new = money(p) if p else None
+            if (cur is None and new is None) or (cur is not None and new is not None and Decimal(str(cur)) == new):
+                rec.update(status='skipped', message='Already this price.')
+            else:
+                rec.update(status='ok', standard=float(std), price=float(new) if new else None,
+                           message=(f'Rs {new} (Rs {std - new} below standard)' if new else 'Back to the standard price')
+                           + (f'; now Rs {cur}' if cur is not None else ''))
+                groups.setdefault((it['id'], float(new) if new else None), []).append(br)
+        except ApiError as e:
+            rec.update(status='error', message=e.message)
+        out.append(rec)
+    if not out:
+        raise bad('No row has a location filled in.', 'empty_file')
+    rows = [{'id': iid, 'price': price, 'branches': sorted(brs)} for (iid, price), brs in groups.items()]
+    return _report(out, True, False), rows

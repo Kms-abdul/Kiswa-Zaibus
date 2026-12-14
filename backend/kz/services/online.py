@@ -113,14 +113,17 @@ def catalogue(student):
             rows = db.q('''SELECT * FROM items WHERE company='ZE' AND active=1 AND unpriced=0 AND price > 0 AND (class_name=:c OR class_name IS NULL OR class_name='')''',
                         c=student['class_name'])
         active = sch.active_for(co, online=True)
+        local = {x['item_id']: Decimal(str(x['price'])) for x in db.q('SELECT item_id, price FROM item_prices WHERE branch_id=:b', b=wh)}
         for r in rows:
             free = stock.available(wh, r['id'])
             dpct, dname = sch.best(r, active)
+            std = Decimal(str(r['price']))
+            price = min(std, local.get(r['id'], std))
             per = int(limits.get(_limit_key(r['category']), 6))
             left = max(0, per - had.get(r['category'], 0))
             out.append({'item_id': r['id'], 'company': co, 'name': r['name'], 'category': r['category'], 'size': r['size'], 'class_name': r['class_name'],
-                        'price': float(r['price']), 'gst_rate': float(r['gst_rate']), 'in_stock': free, 'max_qty': min(left, free),
-                        'disc_pct': float(dpct), 'scheme': dname, 'net_price': float(money(Decimal(str(r['price'])) * (1 - dpct / 100)))})
+                        'price': float(price), 'std_price': float(std) if price < std else None, 'gst_rate': float(r['gst_rate']), 'in_stock': free,
+                        'max_qty': min(left, free), 'disc_pct': float(dpct), 'scheme': dname, 'net_price': float(money(price * (1 - dpct / 100)))})
     return {'sponsored': False, 'items': out, 'collection_points': collection_points(), 'return_days': int((setting('controls', {}) or {}).get('returnDays') or 7)}
 
 
@@ -201,7 +204,7 @@ def _post_online_invoice(o, cust, st, payment_id):
     lines = []
     for ln in o.lines:
         it = db.session().get(Item, ln.item_id)
-        lines.append(sales.price_line(it, ln.qty, ln.disc_pct or 0))
+        lines.append(sales.price_line(it, ln.qty, ln.disc_pct or 0, rate=ln.rate))      # the price the parent ordered at
     tot = sales.totals(lines)
     now = dt.datetime.now()
     inv = Invoice(no=next_no(co, 'INV:ONL'), company=co, branch_id=br, inv_date=today(), inv_time=now.time().replace(microsecond=0), customer_id=cust.id,
@@ -213,7 +216,7 @@ def _post_online_invoice(o, cust, st, payment_id):
     for n, (ln, p) in enumerate(zip(o.lines, lines), 1):
         it = db.session().get(Item, ln.item_id)
         inv.lines.append(InvoiceLine(line_no=n, item_id=it.id, description=p['description'], hsn=p['hsn'], qty=p['qty'], rate=p['rate'], disc_pct=p['disc_pct'],
-                                     gst_rate=p['gst_rate'], taxable=p['taxable'], tax=p['tax'], amount=p['amount'], unit_cost=it.cost, delivered_qty=0))
+                                     std_rate=p.get('std_rate'), gst_rate=p['gst_rate'], taxable=p['taxable'], tax=p['tax'], amount=p['amount'], unit_cost=it.cost, delivered_qty=0))
     inv.payments.append(InvoicePayment(line_no=1, mode='online', amount=tot['total'], ref=payment_id))
     db.add(inv)
     jl = [{'account': '1115', 'branch': br, 'debit': tot['total']}, {'account': '4000', 'branch': br, 'credit': tot['taxable']},

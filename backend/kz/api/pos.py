@@ -26,7 +26,11 @@ def invoice_json(inv, with_cost=False):
 @require('view', 'pos')
 def quote():
     d = body()
-    lines, tot = sales.quote(d.get('company'), d.get('lines') or [], schemes=not d.get('sponsored'))
+    br = d.get('branch_id')
+    if br:
+        if not in_scope(g.user, br):
+            raise denied('This location is outside your access.', 'out_of_scope')
+    lines, tot = sales.quote(d.get('company'), d.get('lines') or [], schemes=not d.get('sponsored'), branch_id=br)
     return jsonify({'lines': db.clean(lines), 'totals': db.clean(tot)})
 
 

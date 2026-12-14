@@ -6,7 +6,7 @@ from .access import (AccessSchedule, ApprovalLimit, LoginChallenge, ParentChalle
                      UserRole, UserZone)
 from .control import (AccessLog, Alert, AlertRule, Approval, ApprovalLog, AuditHead, AuditLog, Evidence, Outbox,  # noqa: F401
                       RoutingRule)
-from .masters import (Account, Customer, Item, ItemCategory, MseaVoucher, Package, PackageLine, School, Student,  # noqa: F401
+from .masters import (Account, Customer, Item, ItemCategory, ItemPrice, MseaVoucher, Package, PackageLine, School, Student,  # noqa: F401
                       Supplier)
 from .stock import StockAdjustment, StockAdjustmentLine, StockBalance, StockLedger, Transfer, TransferLine  # noqa: F401
 from .purchasing import (DebitNote, GoodsReceipt, PurchaseOrder, PurchaseOrderLine, PurchaseQuote, SupplierBill,  # noqa: F401

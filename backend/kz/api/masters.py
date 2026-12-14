@@ -214,10 +214,28 @@ def update_item(iid):
 
 @handler('mc:price')
 def apply_price(p, apr):
+    from ..models import ItemPrice
     out = []
     for r in p['rows']:
         it = db.session().get(Item, r['id'], with_for_update=True)
         if not it:
+            continue
+        if r.get('branches'):                      # location prices: below the standard price at the chosen locations
+            for br in r['branches']:
+                lp = db.session().get(ItemPrice, (it.id, br))
+                old = lp.price if lp else None
+                if r['price'] is None:
+                    if lp:
+                        db.session().delete(lp)
+                else:
+                    if not lp:
+                        lp = ItemPrice(item_id=it.id, branch_id=br, price=money(r['price']))
+                        db.add(lp)
+                    lp.price, lp.approval_no = money(r['price']), apr.get('no')
+                audit.write('Location price changed', f'{it.id} @ {br}', old=str(old) if old is not None else 'standard',
+                            new=str(r['price']) if r['price'] is not None else 'standard', reason=apr['reason'], category='master',
+                            status='Approved', company=it.company, branch=br)
+            out.append(r['id'])
             continue
         old = it.price
         it.price = money(r['price'])
@@ -229,12 +247,38 @@ def apply_price(p, apr):
     return f'Price changed for {len(out)} item(s)'
 
 
+@bp.get('/items/<iid>/prices')
+@login_required
+def item_prices(iid):
+    """The item's price at every open location of its company: standard, or the approved location price."""
+    _need_item_access()
+    it = db.session().get(Item, iid)
+    if not it or not company_ok(g.user, it.company):
+        raise not_found('Item not found.', 'unknown_item')
+    rows = db.q("""SELECT b.id AS branch_id, l.name AS location, p.price AS local_price, p.approval_no, p.updated_at
+                   FROM branches b JOIN locations l ON l.code=b.location LEFT JOIN item_prices p ON p.branch_id=b.id AND p.item_id=:i
+                   WHERE b.company=:c AND b.active=1 AND l.active=1 ORDER BY l.name""", i=iid, c=it.company)
+    std = float(it.price)
+    out = []
+    for r in db.clean(rows):
+        lp = r['local_price']
+        r['price'] = min(std, lp) if lp is not None else std
+        r['discount'] = round(std - r['price'], 2)
+        out.append(r)
+    return jsonify({'item_id': it.id, 'standard': std, 'rows': out})
+
+
 @bp.post('/items/price-change')
 @require('edit', 'inv')
 def price_change():
     d = body()
-    rows = d.get('rows') or []
-    reason = str(d.get('reason') or '').strip()
+    res, status = request_price_change(d.get('rows') or [], str(d.get('reason') or '').strip())
+    return jsonify(res), status
+
+
+def request_price_change(rows, reason):
+    """Standard prices ({id, price}) and location prices ({id, price, branches}); approved by the CFO when maker-checker is on.
+    Returns (response, http status)."""
     if not rows:
         raise bad('No prices given.', 'invalid')
     if not reason:
@@ -246,22 +290,41 @@ def price_change():
         it = db.session().get(Item, r.get('id'))
         if not it or not company_ok(g.user, it.company):
             raise bad(f'Unknown item {r.get("id")}.', 'unknown_item')
-        try:
-            price = round(float(r.get('price')), 2)
-        except (TypeError, ValueError):
-            raise bad(f'Price for {it.id} is not a number.', 'bad_price')
-        if price <= 0:
-            raise bad(f'Price for {it.id} must be more than zero.', 'bad_price')
-        clean.append({'id': it.id, 'name': it.name, 'old': float(it.price), 'price': price, 'gst_rate': r.get('gst_rate')})
+        branches = r.get('branches') or []
+        if branches:
+            if not isinstance(branches, list):
+                raise bad('Locations must be a list.', 'invalid_input')
+            ok = {x['id'] for x in db.q('SELECT id FROM branches WHERE company=:c AND active=1', c=it.company)}
+            wrong = [x for x in branches if x not in ok]
+            if wrong:
+                raise bad(f'{", ".join(map(str, wrong))} is not an open location of this company.', 'unknown_branch')
+            branches = sorted(set(branches))
+        if branches and r.get('price') in (None, '', 0, '0'):
+            price = None                           # back to the standard price at these locations
+        else:
+            try:
+                price = round(float(r.get('price')), 2)
+            except (TypeError, ValueError):
+                raise bad(f'Price for {it.id} is not a number.', 'bad_price')
+            if price <= 0:
+                raise bad(f'Price for {it.id} must be more than zero.', 'bad_price')
+            if branches and price >= float(it.price):
+                raise bad(f'{it.name}: a location price must be lower than the standard price (Rs {it.price}). '
+                          'To raise the price everywhere, change the standard price.', 'bad_price')
+        row = {'id': it.id, 'name': it.name, 'old': float(it.price), 'price': price, 'gst_rate': r.get('gst_rate')}
+        if branches:
+            row['branches'] = branches
+        clean.append(row)
         cos.add(it.company)
     payload = {'rows': clean}
     if not needs_second_person('price', route_role('mc', None, 0, 'CFO')):
-        return jsonify({'status': 'Applied', 'result': apply_price(payload, {'reason': reason})})
+        return {'status': 'Applied', 'result': apply_price(payload, {'reason': reason})}, 200
     res = mc_request('mc', f'Price change · {len(clean)} item(s)', payload, route_role('mc', None, 0, 'CFO'), sub_kind='price',
                      company=cos.pop() if len(cos) == 1 else None, reason=reason,
-                     detail='; '.join(f"{r['name']}: Rs {r['old']} -> Rs {r['price']}" for r in clean[:6]),
-                     signature='price:' + ','.join(f"{r['id']}={r['price']}" for r in clean))
-    return jsonify(res), 202
+                     detail='; '.join(f"{r['name']}: " + (f"at {', '.join(r['branches'])}: " + (f"Rs {r['price']} (standard Rs {r['old']})" if r['price'] is not None else 'back to standard')
+                                                          if r.get('branches') else f"Rs {r['old']} -> Rs {r['price']}") for r in clean[:6]),
+                     signature='price:' + ','.join(f"{r['id']}{'@' + '+'.join(r['branches']) if r.get('branches') else ''}={r['price']}" for r in clean))
+    return res, 202
 
 
 # ---------------------------------------------------------------- simple masters
@@ -423,12 +486,12 @@ def item_template():
     from flask import Response
     from ..services import item_import
     kind = request.args.get('kind', 'items')
-    if kind not in ('items', 'stock'):
-        raise bad('kind must be items or stock.', 'invalid')
-    if not (can(g.user, 'master', 'inv') or can(g.user, 'upload', 'inv')):
+    if kind not in ('items', 'stock', 'prices'):
+        raise bad('kind must be items, stock or prices.', 'invalid')
+    if not any(can(g.user, a, 'inv') for a in ('master', 'upload', 'edit')):
         raise denied()
     co = _upload_company()
-    name = f'{co}-{"items" if kind == "items" else "opening-stock"}-template.xlsx'
+    name = f'{co}-{ {"items": "items", "stock": "opening-stock", "prices": "location-prices"}[kind]}-template.xlsx'
     return Response(item_import.template(co, kind), mimetype=XLSX, headers={'Content-Disposition': f'attachment; filename="{name}"'})
 
 
@@ -445,4 +508,26 @@ def import_items():
     out = item_import.import_items(co, f.filename, f.read(item_import.MAX_BYTES + 1), dry_run=dry)
     if not dry and not out['saved']:
         db.session().rollback()
+    return jsonify(out)
+
+
+@bp.post('/items/prices/import')
+@require('edit', 'inv')
+def import_location_prices():
+    """multipart: file, company, reason, dry_run=1 to check only. Sends every row as one price-change request (approval)."""
+    from ..services import item_import
+    co = _upload_company()
+    f = request.files.get('file')
+    if not f:
+        raise bad('Choose the filled template.', 'no_file')
+    dry = request.values.get('dry_run', '1') not in ('0', 'false', '')
+    out, rows = item_import.location_prices(co, f.filename, f.read(item_import.MAX_BYTES + 1))
+    if dry or out['errors'] or not rows:
+        out['saved'] = False
+        return jsonify(out)
+    reason = str(request.values.get('reason') or '').strip()
+    if not reason:
+        raise bad('Give a reason for the location prices (e.g. Hyderabad price list 2027).', 'reason_required')
+    res, _ = request_price_change(rows, reason)
+    out.update(saved=True, dry_run=False, approval=res if res.get('no') else None, result=res.get('result'))
     return jsonify(out)

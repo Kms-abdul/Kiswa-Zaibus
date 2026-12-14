@@ -88,6 +88,17 @@ class Item(Base):
     created_at: Mapped[dt.datetime] = created_at()
 
 
+
+class ItemPrice(Base):
+    """An item's selling price at one location, below its standard price (approved like any price change)."""
+    __tablename__ = 'item_prices'
+    item_id: Mapped[str] = mapped_column(ForeignKey('items.id', ondelete='CASCADE'), primary_key=True)
+    branch_id: Mapped[str] = mapped_column(ForeignKey('branches.id'), primary_key=True)
+    price: Mapped[Decimal] = mapped_column(Numeric(12, 2))
+    approval_no: Mapped[Optional[str]] = mapped_column(String(30))
+    updated_at: Mapped[dt.datetime] = mapped_column(server_default=text('CURRENT_TIMESTAMP'))
+
+
 class Package(Base):
     """School uniform / book set sold as one choice at the counter (sizes chosen per category)."""
     __tablename__ = 'packages'

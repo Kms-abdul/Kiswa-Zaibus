@@ -39,11 +39,11 @@ export default function Pos() {
     const priced = lines.filter(l => !l.unpriced);
     if (!priced.length) { setQuote(null); return; }
     const t = setTimeout(() => {
-      api('/pos/quote', { body: { company, sponsored: !!voucher, lines: priced.map(l => ({ item_id: l.item_id, qty: l.qty, disc_pct: l.disc_pct, package_name: l.package_name })) } })
+      api('/pos/quote', { body: { company, branch_id: branch?.id, sponsored: !!voucher, lines: priced.map(l => ({ item_id: l.item_id, qty: l.qty, disc_pct: l.disc_pct, package_name: l.package_name })) } })
         .then(q => { setQuote(q); setErr(''); }).catch(e => setErr(errText(e)));
     }, 200);
     return () => clearTimeout(t);
-  }, [lines, company, voucher]);
+  }, [lines, company, voucher, branch?.id]);
   const total = quote?.totals?.total || 0;
   // voucher bill: MSEA pays its percentage (up to what is left on the voucher), the parent pays the rest now
   const mseaPart = voucher ? Math.round(Math.min(total * (voucher.pay_pct != null ? Number(voucher.pay_pct) : 100) / 100,
@@ -152,6 +152,7 @@ export default function Pos() {
                 const q = quote?.lines?.length === lines.length ? quote.lines[i] : null;
                 return <li key={i}>
                   <div className="cart-name"><b>{l.name}</b> <span className="muted">{l.size}{l.package_name ? ' · ' + l.package_name : ''}</span>
+                    {q?.std_rate != null && <Pill s={<>Location price {inr(q.rate)} <s className="muted">{inr(q.std_rate)}</s></>} tone="info" />}
                     {q?.scheme && Number(q.disc_pct) > 0 && <Pill s={`${q.scheme} · ${Number(q.disc_pct)}% off`} tone="ok" />}</div>
                   <div className="cart-ctrl">
                     <div className="qty"><button onClick={() => upd(i, { qty: Math.max(1, l.qty - 1) })} aria-label="Less">−</button><input inputMode="numeric" value={l.qty} onChange={e => upd(i, { qty: Math.max(1, Number(e.target.value) || 1) })} aria-label="Quantity" /><button onClick={() => upd(i, { qty: l.qty + 1 })} aria-label="More">+</button></div>
@@ -168,7 +169,9 @@ export default function Pos() {
         </div>
         <div className="pos-side">
           <Panel title="Payment">
-            {quote && <Kv items={[['Items', inr(quote.totals.gross)], ['Discount', quote.totals.discount ? '− ' + inr(quote.totals.discount) : undefined], ['Taxable', inr(quote.totals.taxable)], ['GST', inr(quote.totals.tax)], ['Round off', quote.totals.round_off ? inr(quote.totals.round_off) : undefined]]} />}
+            {quote && <Kv items={[['Items at standard price', inr(quote.totals.gross)],
+              ['Location discount', quote.totals.location_discount ? '− ' + inr(quote.totals.location_discount) : undefined],
+              ['Discount', quote.totals.discount - (quote.totals.location_discount || 0) > 0.004 ? '− ' + inr(quote.totals.discount - (quote.totals.location_discount || 0)) : undefined], ['Taxable', inr(quote.totals.taxable)], ['GST', inr(quote.totals.tax)], ['Round off', quote.totals.round_off ? inr(quote.totals.round_off) : undefined]]} />}
             <div className="grand">Total <b>{inr(total)}</b></div>
             {voucher && <p className="note info">{voucher.terms}. MSEA pays <b>{inr(mseaPart)}</b> of this bill against the voucher
               {voucher.remaining != null && <> (left on the voucher: {inr(voucher.remaining)})</>}{due > 0 ? <>; the parent pays <b>{inr(due)}</b> now.</> : '. Nothing is collected from the parent.'}</p>}

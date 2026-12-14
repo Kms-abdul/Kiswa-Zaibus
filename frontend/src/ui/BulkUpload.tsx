@@ -9,7 +9,7 @@ const TONE: Record<string, string> = { new: 'ok', ok: 'ok', skipped: '', error: 
 const WORD: Record<string, string> = { new: 'New', ok: 'Ready', skipped: 'Skipped', error: 'Error' };
 
 export function BulkUpload({ company, kind, url, extra, children, onDone }: {
-  company: string; kind: 'items' | 'stock'; url: string; extra?: Record<string, string>; children?: ReactNode; onDone?: () => void;
+  company: string; kind: 'items' | 'stock' | 'prices'; url: string; extra?: Record<string, string>; children?: ReactNode; onDone?: () => void;
 }) {
   const file = useRef<HTMLInputElement>(null);
   const [name, setName] = useState('');
@@ -23,7 +23,8 @@ export function BulkUpload({ company, kind, url, extra, children, onDone }: {
     fd.append('file', f); fd.append('company', company); fd.append('dry_run', dry ? '1' : '0');
     Object.entries(extra || {}).forEach(([k, v]) => v && fd.append(k, v));
     const r = await run(() => api(url, { form: fd }), (x: any) => (dry ? undefined
-      : x.saved ? (kind === 'items' ? `${x.ok} item(s) added.` : `Opening stock posted: ${x.ref}.`) : 'Nothing was saved.'));
+      : !x.saved ? 'Nothing was saved.' : kind === 'items' ? `${x.ok} item(s) added.` : kind === 'stock' ? `Opening stock posted: ${x.ref}.`
+      : x.approval?.no ? `Sent for approval (${x.approval.no}). The prices apply once approved.` : 'Location prices applied.'));
     if (r) { setRep(r); setOnly(r.errors ? 'error' : 'all'); if (!dry && r.saved) onDone?.(); }
   };
   const rows = (rep?.rows || []).filter((r: any) => only === 'all' || r.status === 'error');
@@ -31,15 +32,15 @@ export function BulkUpload({ company, kind, url, extra, children, onDone }: {
     <div className="bulk">
       <ol className="steps">
         <li><b>Download the template</b> for this company. It has dropdowns for categories, schools{kind === 'stock' ? ', locations' : ''} and units, and notes on every column.
-          <div><Btn onClick={() => download(`/items/template?company=${company}&kind=${kind}`, `${company}-${kind === 'items' ? 'items' : 'opening-stock'}-template.xlsx`)}>Download Excel template</Btn></div></li>
-        <li><b>Fill it in Excel</b>, one row per {kind === 'items' ? 'item' : 'item at each location'}, and save it.</li>
+          <div><Btn onClick={() => download(`/items/template?company=${company}&kind=${kind}`, `${company}-${{ items: 'items', stock: 'opening-stock', prices: 'location-prices' }[kind]}-template.xlsx`)}>Download Excel template</Btn></div></li>
+        <li><b>Fill it in Excel</b>, {kind === 'items' ? 'one row per item' : kind === 'stock' ? 'one row per item at each location' : 'the location and its price on the rows you need (the template lists every item)'}, and save it.</li>
         <li><b>Choose the file and check it.</b> Nothing is saved until every row is correct.
           {children}
           <div className="row">
             <input ref={file} type="file" accept=".xlsx,.csv" aria-label="Filled template" onChange={e => { setName(e.target.files?.[0]?.name || ''); setRep(null); }} />
             <Btn busy={busy} disabled={!name} onClick={() => send(true)}>Check file</Btn>
             <Btn kind="pri" busy={busy} disabled={!rep || rep.dry_run === false || rep.errors > 0 || !rep.ok} onClick={() => send(false)}>
-              {kind === 'items' ? `Import ${rep?.ok || ''} item(s)` : 'Post opening stock'}</Btn>
+              {kind === 'items' ? `Import ${rep?.ok || ''} item(s)` : kind === 'stock' ? 'Post opening stock' : 'Send for approval'}</Btn>
           </div></li>
       </ol>
       {rep && <>
@@ -54,6 +55,7 @@ export function BulkUpload({ company, kind, url, extra, children, onDone }: {
         <DataTable rows={rows} keyOf={(r: any) => String(r.row)} cols={[
           { key: 'row', label: 'Row', align: 'r' },
           { key: 'item', label: 'Item', primary: true, render: (r: any) => <>{r.item} {r.item_id && <span className="muted mono">{r.item_id}</span>}</> },
+          ...(kind === 'prices' ? [{ key: 'location', label: 'Location' }] : []),
           ...(kind === 'stock' ? [{ key: 'location', label: 'Location' }, { key: 'qty', label: 'Qty', align: 'r' as const },
             { key: 'value', label: 'Value', align: 'r' as const, render: (r: any) => (r.value != null ? inr(r.value) : '') }] : []),
           { key: 'status', label: 'Result', render: (r: any) => <Pill s={WORD[r.status] || r.status} tone={TONE[r.status]} /> },

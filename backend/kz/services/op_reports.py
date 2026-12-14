@@ -250,17 +250,45 @@ def _returns(f):
 
 @R('discount-register', 'Sales', 'Discount register', SALES)
 def _discounts(f):
+    """Every bill line sold below the standard price: location price, scheme / package %, or the cashier's own discount."""
     w, p = f.where('i.branch_id')
-    rs = db.q(f'''SELECT i.id, i.inv_date, i.no, i.branch_id, it.name, l.qty, l.rate, l.disc_pct, l.package_name, u.name cashier, ov.name override_name, i.override_reason
+    rs = db.q(f'''SELECT i.id, i.inv_date, i.no, i.branch_id, it.name, l.qty, l.rate, l.std_rate, l.disc_pct, l.package_name, u.name cashier, ov.name override_name, i.override_reason
                   FROM invoice_lines l JOIN invoices i ON i.id=l.invoice_id JOIN items it ON it.id=l.item_id LEFT JOIN users u ON u.id=i.cashier_id
-                  LEFT JOIN users ov ON ov.id=i.override_by WHERE {w} AND i.company IN :c AND i.inv_date BETWEEN :f AND :t AND l.disc_pct>0
-                  ORDER BY l.disc_pct DESC, i.inv_date''', c=f.cos, f=f.frm, t=f.to, **p)
-    rows = [[str(r['inv_date']), r['no'], r['branch_id'], r['name'], int(r['qty']), float(r['rate']), float(r['disc_pct']),
-             round(float(r['rate']) * int(r['qty']) * float(r['disc_pct']) / 100, 2), r['package_name'] or '', r['cashier'],
-             (r['override_name'] or '') + (f" — {r['override_reason']}" if r['override_reason'] else '')] for r in rs]
-    return out('Discount register', [C('Date', 'date'), C('Bill'), C('Location'), C('Item'), C('Qty', 'qty'), C('Rate', 'num'), C('Discount', 'pct'),
-                                     C('Discount amount', 'num'), C('Package / scheme'), C('Cashier'), C('Approved above limit by')], rows,
-               [{'invoice': r['id']} for r in rs], totals=_tot(rows, [4, 7]))
+                  LEFT JOIN users ov ON ov.id=i.override_by WHERE {w} AND i.company IN :c AND i.inv_date BETWEEN :f AND :t AND i.status<>'Cancelled'
+                  AND (l.disc_pct>0 OR l.std_rate IS NOT NULL) ORDER BY i.inv_date, i.no''', c=f.cos, f=f.frm, t=f.to, **p)
+    rows = []
+    for r in rs:
+        q, rate = int(r['qty']), float(r['rate'])
+        std = float(r['std_rate']) if r['std_rate'] is not None else rate
+        loc = round((std - rate) * q, 2)
+        pct = round(rate * q * float(r['disc_pct']) / 100, 2)
+        rows.append([str(r['inv_date']), r['no'], r['branch_id'], r['name'], q, std, rate, loc, float(r['disc_pct']), pct, round(loc + pct, 2),
+                     r['package_name'] or '', r['cashier'], (r['override_name'] or '') + (f" — {r['override_reason']}" if r['override_reason'] else '')])
+    return out('Discount register', [C('Date', 'date'), C('Bill'), C('Location'), C('Item'), C('Qty', 'qty'), C('Standard price', 'num'), C('Location price', 'num'),
+                                     C('Location discount', 'num'), C('Discount', 'pct'), C('Discount amount', 'num'), C('Total discount', 'num'),
+                                     C('Package'), C('Cashier'), C('Approved above limit by')], rows,
+               [{'invoice': r['id']} for r in rs], totals=_tot(rows, [4, 7, 9, 10]))
+
+
+@R('discount-by-location', 'Sales', 'Discounts by location', SALES)
+def _discounts_by_location(f):
+    """Per location: sales at standard price, the location-price discount, the % discounts (schemes, packages, cashier) and net sales."""
+    w, p = f.where('i.branch_id')
+    rs = db.q(f'''SELECT i.branch_id, lo.name location, COUNT(DISTINCT i.id) bills,
+                         SUM(COALESCE(l.std_rate, l.rate) * l.qty) standard, SUM((COALESCE(l.std_rate, l.rate) - l.rate) * l.qty) loc,
+                         SUM(l.rate * l.qty - l.amount) pct, SUM(l.amount) net
+                  FROM invoice_lines l JOIN invoices i ON i.id=l.invoice_id JOIN branches b ON b.id=i.branch_id JOIN locations lo ON lo.code=b.location
+                  WHERE {w} AND i.company IN :c AND i.inv_date BETWEEN :f AND :t AND i.status<>'Cancelled'
+                  GROUP BY i.branch_id, lo.name ORDER BY lo.name''', c=f.cos, f=f.frm, t=f.to, **p)
+    rows = []
+    for r in rs:
+        std, loc, pct = (round(float(r[k] or 0), 2) for k in ('standard', 'loc', 'pct'))
+        rows.append([r['branch_id'], r['location'], int(r['bills']), std, loc, pct, round(loc + pct, 2), round(float(r['net'] or 0), 2),
+                     round((loc + pct) / std * 100, 1) if std else None])
+    return out('Discounts by location', [C('Location'), C('Name'), C('Bills', 'qty'), C('At standard price', 'num'), C('Location discount', 'num'),
+                                         C('Scheme / package / cashier discount', 'num'), C('Total discount', 'num'), C('Net sales', 'num'), C('Discount %', 'pct')],
+               rows, [{'report': 'discount-register', 'args': {'branch': r[0]}} for r in rows], totals=_tot(rows, [2, 3, 4, 5, 6, 7]),
+               note='As billed (before returns). Location discount = standard price minus the location price; the % discounts are taken on the location price.')
 
 
 @R('school-class-sales', 'Sales', 'School and class-wise sales', SALES)

@@ -58,7 +58,8 @@ class InvoiceLine(Base):
     description: Mapped[str] = mapped_column(String(200))
     hsn: Mapped[Optional[str]] = mapped_column(String(10))
     qty: Mapped[int] = mapped_column(Integer)
-    rate: Mapped[Decimal] = mapped_column(Numeric(12, 2))                # GST-inclusive unit price
+    rate: Mapped[Decimal] = mapped_column(Numeric(12, 2))                # GST-inclusive unit price charged (the location price, if any)
+    std_rate: Mapped[Optional[Decimal]] = mapped_column(Numeric(12, 2))  # standard price when a lower location price applied
     disc_pct: Mapped[Decimal] = mapped_column(Numeric(5, 2), server_default='0')
     gst_rate: Mapped[Decimal] = mapped_column(Numeric(5, 2), server_default='0')
     taxable: Mapped[Decimal] = mapped_column(Numeric(14, 2))
