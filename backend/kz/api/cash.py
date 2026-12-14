@@ -1,8 +1,9 @@
 """Cash custody: handovers to the Outdoor Clerk, clerk balances, owner instructions."""
-from flask import Blueprint, g, jsonify
+from flask import Blueprint, g, jsonify, request
 
 from .. import db
-from ..core.rbac import body, require, scope_sql
+from ..core.rbac import body, in_scope, login_required, require, scope_sql
+from ..errors import bad, denied
 from ..services import cash as svc
 
 bp = Blueprint('cash', __name__, url_prefix='/api/cash')
@@ -15,6 +16,21 @@ def clerks():
     for r in rows:
         r['holding'] = {k: float(v) for k, v in svc.clerk_balance(r['id']).items()}
     return jsonify(rows)
+
+
+@bp.get('/drawer')
+@login_required
+def drawer():
+    """Cash at a location per company (location=MSA, or branch=KG-MSA): last closing count and notes, less handovers since."""
+    loc = request.args.get('location')
+    if not loc and request.args.get('branch'):
+        loc = db.val('SELECT location FROM branches WHERE id=:b', b=request.args['branch'])
+    if not loc:
+        raise bad('Choose the location.', 'invalid')
+    brs = svc.location_branches(loc)
+    if not brs or not any(in_scope(g.user, b) for b in brs.values()):
+        raise denied('This location is outside your access.', 'out_of_scope')
+    return jsonify({co: r for co, r in svc.drawer(loc).items() if in_scope(g.user, r['branch_id'])})
 
 
 @bp.get('/handovers')

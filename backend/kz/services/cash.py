@@ -61,6 +61,42 @@ def open_shift(d):
     return sh
 
 
+def _js(v):
+    import json
+    return json.loads(v) if isinstance(v, (str, bytes)) else v
+
+
+def drawer(location):
+    """Cash in the drawer at a location, per company: what was counted at the last shift close (amount and notes), less what
+    was handed to the Outdoor Clerk after that close. carry is what the next shift opens with. When a shift is open now,
+    now = its expected cash (opening + cash in - cash out); the notes are then as at the last close, less handovers since."""
+    brs = location_branches(location)
+    last = db.one("""SELECT * FROM cash_shifts WHERE location=:l AND status IN ('Closed','Pending approval') AND closed_at IS NOT NULL
+                     ORDER BY closed_at DESC, id DESC LIMIT 1""", l=location)
+    live = db.one("SELECT id FROM cash_shifts WHERE location=:l AND status='Open' ORDER BY opened_at DESC LIMIT 1", l=location)
+    live_fig = shift_figures(db.session().get(CashShift, live['id'])) if live else {}
+    out = {}
+    for co, br in brs.items():
+        fig = (_js((last or {}).get('figures')) or {}).get(co) or {}
+        counted = money(fig.get('counted') or 0)
+        notes = {int(k): int(v or 0) for k, v in ((_js((last or {}).get('denominations')) or {}).get(co) or {}).items() if int(v or 0)}
+        since = last['closed_at'] if last else dt.datetime(2000, 1, 1)
+        handed = Decimal(0)
+        for h in db.q("""SELECT amount, denominations FROM cash_handovers WHERE branch_id=:b AND created_at >= :t AND status <> 'Rejected'""",
+                      b=br, t=since):
+            handed += money(h['amount'])
+            for k, v in (_js(h['denominations']) or {}).items():
+                if int(k) in notes or int(v or 0):
+                    notes[int(k)] = notes.get(int(k), 0) - int(v or 0)
+        carry = max(Decimal(0), counted - handed)
+        known = bool(notes) and sum(k * v for k, v in notes.items()) == carry
+        out[co] = {'branch_id': br, 'last_shift': last['no'] if last else None, 'closed_at': last['closed_at'].isoformat() if last else None,
+                   'counted': float(counted), 'handed_after_close': float(handed), 'carry': float(carry),
+                   'notes': {str(k): v for k, v in sorted(notes.items(), reverse=True) if v} if known else None,
+                   'now': float(live_fig[co]['expected']) if co in live_fig else float(carry), 'shift_open': bool(live)}
+    return out
+
+
 def shift_figures(sh):
     brs = location_branches(sh.location)
     out = {}

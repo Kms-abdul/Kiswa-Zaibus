@@ -284,14 +284,27 @@ function PackagePicker({ company, student, onClose, onAdd }: { company: string; 
 function OpenShift({ onOpened }: { onOpened: () => void }) {
   const { location, myBranches } = useAuth();
   const cos = [...new Set(myBranches.filter(b => b.location === location).map(b => b.company))];
-  const [open, setOpen] = useState<Record<string, string>>({});
+  const [add, setAdd] = useState<Record<string, string>>({});
   const [run, busy] = useAction();
+  // cash left in the drawer: counted at the last shift close, less what was handed to the Outdoor Clerk after it
+  const { data: drawer } = useLoad<any>(() => (location ? api(`/cash/drawer?location=${location}`) : Promise.resolve({})), [location]);
+  const carry = (c: string) => Number(drawer?.[c]?.carry || 0);
+  const opening = (c: string) => Math.round((carry(c) + (Number(add[c]) || 0)) * 100) / 100;
   return (
-    <Page title="Open your cash shift" sub="Count the float in the drawer for each company before the first bill.">
+    <Page title="Open your cash shift" sub="The drawer opens with the cash left at the last closing. Add any extra cash put in now.">
       <Panel>
         <div className="form narrow">
-          {cos.map(c => <Field key={c} label={`${coName(c)} opening cash (₹)`}><input inputMode="decimal" value={open[c] || ''} onChange={e => setOpen(o => ({ ...o, [c]: e.target.value }))} /></Field>)}
-          <Btn kind="pri" busy={busy} onClick={async () => { if (await run(() => api('/pos/shift/open', { body: { location, opening: Object.fromEntries(cos.map(c => [c, Number(open[c]) || 0])) } }), () => 'Shift opened.')) onOpened(); }}>Open shift</Btn>
+          {cos.map(c => {
+            const d = drawer?.[c];
+            return <div key={c} className="line-box">
+              <b>{coName(c)}</b>
+              <Kv items={[['Carried from last closing', d ? <>{inr(carry(c))}{d.last_shift ? <span className="muted small"> · {d.last_shift}{d.handed_after_close ? `, after ${inr(d.handed_after_close)} handed to the clerk` : ''}</span> : <span className="muted small"> · first shift here</span>}</> : '…']]} />
+              <Field label="Add cash (₹)" hint="Extra float put in the drawer now. Leave blank if none.">
+                <input inputMode="decimal" value={add[c] || ''} onChange={e => setAdd(o => ({ ...o, [c]: e.target.value.replace(/[^\d.]/g, '') }))} /></Field>
+              <p>Opening cash <b>{inr(opening(c))}</b></p>
+            </div>;
+          })}
+          <Btn kind="pri" busy={busy} disabled={!drawer} onClick={async () => { if (await run(() => api('/pos/shift/open', { body: { location, opening: Object.fromEntries(cos.map(c => [c, opening(c)])) } }), () => 'Shift opened.')) onOpened(); }}>Open shift</Btn>
         </div>
       </Panel>
     </Page>

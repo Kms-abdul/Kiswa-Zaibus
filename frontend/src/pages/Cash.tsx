@@ -50,11 +50,25 @@ function NewHandover({ clerks, onClose }: { clerks: any[]; onClose: () => void }
   const [den, setDen] = useState<Record<number, string>>({});
   const total = DEN.reduce((s, d) => s + d * (Number(den[d]) || 0), 0);
   const [run, busy] = useAction();
+  const { data: drawer } = useLoad<any>(() => (branch ? api(`/cash/drawer?branch=${branch}`) : Promise.resolve(null)), [branch]);
+  const here = drawer ? Object.values(drawer).find((x: any) => x.branch_id === branch) as any : null;
+  const notes = here?.notes as Record<string, number> | null | undefined;
+  const over = DEN.filter(d => notes && (Number(den[d]) || 0) > (notes[d] || 0));
   const save = async () => { if (await run(() => api('/cash/handovers', { body: { branch_id: branch, clerk_id: clerk, amount: total, denominations: Object.fromEntries(DEN.map(d => [d, Number(den[d]) || 0])) } }), (x: any) => `Handover ${x.no} created. The clerk accepts after counting.`)) onClose(); };
   return <Modal title="Hand over cash to the Outdoor Clerk" onClose={onClose} footer={<><Btn onClick={onClose}>Cancel</Btn><Btn kind="pri" busy={busy} disabled={!branch || !clerk || !total} onClick={save}>Hand over {inr(total, 0)}</Btn></>}>
     <div className="form"><BranchSelect value={branch} onChange={setBranch} />
-      <Field label="Clerk"><select value={clerk} onChange={e => setClerk(e.target.value)}><option value="">Choose…</option>{clerks.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
-      <div className="denoms">{DEN.map(d => <label key={d}>₹{d}<input inputMode="numeric" value={den[d] || ''} onChange={e => setDen(x => ({ ...x, [d]: e.target.value }))} /></label>)}</div>
+      {here && <div className="panel-sub">
+        <Kv items={[['Cash at this location now', <b>{inr(here.now)}</b>],
+          ['Counted at last closing', here.last_shift ? `${inr(here.counted)} · ${here.last_shift}` : 'No shift closed yet'],
+          ['Handed to the clerk since', here.handed_after_close ? inr(here.handed_after_close) : undefined]]} />
+        {notes ? <p className="small">Notes in the drawer{here.shift_open ? ' (as counted at the last closing, less handovers since; a shift is open now)' : ''}:{' '}
+          {Object.entries(notes).map(([d, n]) => <span key={d} className="pill" style={{ marginRight: 6 }}>₹{d} × {n}</span>)}</p>
+          : <p className="muted small">Note-wise count is known after a shift is closed with the notes counted.</p>}
+      </div>}
+      {total > (here?.now ?? Infinity) && <p className="err">More than the {inr(here.now)} at this location.</p>}
+      {over.length > 0 && <p className="err">More notes than in the drawer: {over.map(d => `₹${d} (have ${notes?.[d] || 0})`).join(', ')}.</p>}
+      <Field label="Clerk" hint={clerks.length ? undefined : 'No Outdoor Clerk yet. Add one on Users & access → New user with the main role “Outdoor Clerk”, then choose them here.'}><select value={clerk} onChange={e => setClerk(e.target.value)}><option value="">Choose…</option>{clerks.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
+      <div className="denoms">{DEN.map(d => <label key={d}>₹{d}{notes ? <span className="muted small"> · have {notes[d] || 0}</span> : null}<input inputMode="numeric" value={den[d] || ''} onChange={e => setDen(x => ({ ...x, [d]: e.target.value }))} /></label>)}</div>
     </div>
   </Modal>;
 }
