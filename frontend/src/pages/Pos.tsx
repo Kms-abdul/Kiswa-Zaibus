@@ -32,6 +32,7 @@ export default function Pos() {
   const [err, setErr] = useState('');
   const [done, setDone] = useState<any>(null);
   const [pkgOpen, setPkgOpen] = useState(false);
+  const [allItems, setAllItems] = useState(false);
   const [run, busy] = useAction();
 
   useEffect(() => { setLines([]); setQuote(null); setVoucher(null); }, [company]);
@@ -146,7 +147,9 @@ export default function Pos() {
             {!voucher && !student && <div className="row"><input placeholder="or MSEA voucher no. / admission no." value={voucherNo} onChange={e => setVoucherNo(e.target.value)} aria-label="Voucher number" /><Btn onClick={loadVoucher} disabled={!voucherNo}>Use voucher</Btn></div>}
           </Panel>
           <Panel title="Items">
-            <ItemSearch company={company} onPick={it => { add(it); focus('Find item'); }} placeholder="Scan barcode / ISBN or type the item name (F3)" />
+            <ItemSearch company={company} branch={branch?.id} inStock={!allItems} onPick={it => { add(it); focus('Find item'); }}
+              placeholder={allItems ? 'All items of the company (out-of-stock ones are delivered later)' : `Items in stock at ${branch?.name || 'this location'}: scan or type the name (F3)`} />
+            <label className="check small"><input type="checkbox" checked={allItems} onChange={e => setAllItems(e.target.checked)} />Show all items (to bill an out-of-stock item for later delivery)</label>
             {lines.length === 0 ? <p className="empty">Scan or search items to add them. A package adds a full uniform or book set at once.</p> : (
               <ul className="cart">{lines.map((l, i) => {
                 const q = quote?.lines?.length === lines.length ? quote.lines[i] : null;

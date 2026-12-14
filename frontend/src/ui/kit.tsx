@@ -215,20 +215,25 @@ function usePickerKeys<T>(list: T[], pick: (x: T) => void, clear: () => void, fa
   return { i, onKeyDown };
 }
 
-export function ItemSearch({ company, onPick, placeholder = 'Scan barcode / ISBN or type item name' }: { company?: string; onPick: (item: any) => void; placeholder?: string }) {
+/** branch: show the free quantity there; inStock: list only items with free stock at that branch (the counter). */
+export function ItemSearch({ company, onPick, placeholder = 'Scan barcode / ISBN or type item name', branch, inStock }: { company?: string; onPick: (item: any) => void; placeholder?: string; branch?: string; inStock?: boolean }) {
   const [q, setQ] = useState('');
   const [list, setList] = useState<any[]>([]);
   const toast = useToast();
   useEffect(() => {
     if (q.trim().length < 2) { setList([]); return; }
     const t = setTimeout(() => {
-      api<any>(`/items?size=12${company ? `&company=${company}` : ''}&q=${encodeURIComponent(q)}`).then(r => setList(r.rows)).catch(() => setList([]));
+      api<any>(`/items?size=12${company ? `&company=${company}` : ''}${branch ? `&branch=${branch}${inStock ? '&in_stock=1' : ''}` : ''}&q=${encodeURIComponent(q)}`).then(r => setList(r.rows)).catch(() => setList([]));
     }, 250);
     return () => clearTimeout(t);
-  }, [q, company]);
+  }, [q, company, branch, inStock]);
   const scan = async () => {
     if (!q.trim()) return;
-    try { const it = await api(`/items/lookup?code=${encodeURIComponent(q)}${company ? `&company=${company}` : ''}`); onPick(it); setQ(''); setList([]); }
+    try {
+      const it: any = await api(`/items/lookup?code=${encodeURIComponent(q)}${company ? `&company=${company}` : ''}${branch ? `&branch=${branch}` : ''}`);
+      if (inStock && branch && !(it.free > 0)) { toast(`${it.name} ${it.size || ''} is not in stock at this location. Tick “Show all items” to bill it for later delivery.`, 'bad'); return; }
+      onPick(it); setQ(''); setList([]);
+    }
     catch { if (list.length === 1) { onPick(list[0]); setQ(''); setList([]); } else if (!list.length) toast(`No item matches “${q}”. Check the code, or type part of the name.`, 'bad'); else toast('Several items match: use ↑ ↓ and Enter, or click one.', 'info'); }
   };
   const take = (it: any) => { onPick(it); setQ(''); setList([]); };
@@ -241,7 +246,8 @@ export function ItemSearch({ company, onPick, placeholder = 'Scan barcode / ISBN
         <ul className="picker-list">
           {list.map((it, n) => (
             <li key={it.id} className={n === k.i ? 'on' : ''}><button type="button" tabIndex={-1} onMouseDown={e => { e.preventDefault(); take(it); }}>
-              <b>{it.name}</b> <span className="muted">{[it.size, it.class_name, it.category].filter(Boolean).join(' · ')}</span>
+              <b>{it.name}</b> <span className="muted">{[it.size, it.class_name, it.subject, it.category].filter(Boolean).join(' · ')}</span>
+              {it.free != null && <span className={it.free > 0 ? 'muted' : 'warn-text'}> · {it.free > 0 ? `${it.free} in stock` : 'not in stock'}</span>}
               <span className="r">{it.unpriced ? <Pill s="No price" tone="warn" /> : inr(it.price)}</span>
             </button></li>
           ))}
