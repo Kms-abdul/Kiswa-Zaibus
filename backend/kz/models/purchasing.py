@@ -39,6 +39,7 @@ class PurchaseOrderLine(Base):
     rejected_qty: Mapped[int] = mapped_column(Integer, server_default='0')
     returned_qty: Mapped[int] = mapped_column(Integer, server_default='0')
     landed_rate: Mapped[Optional[Decimal]] = mapped_column(COST)       # rate + share of freight
+    batch: Mapped[Optional[str]] = mapped_column(String(20))           # edition / year of the stock ordered, e.g. 2026-27
 
 
 class PurchaseQuote(Base):

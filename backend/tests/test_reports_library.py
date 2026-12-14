@@ -55,7 +55,7 @@ def test_every_report_every_format(app, fmt):
         else:
             assert r.get_json()['columns']
     after = sql("SELECT COUNT(*) n FROM access_log WHERE what LIKE %s", f'Report %({fmt.upper()})')[0]['n']
-    assert after - before == len(reps) == 52            # every print / export is logged; the Director sees the whole library
+    assert after - before == len(reps) == 53            # every print / export is logged; the Director sees the whole library
 
 
 def test_formats_follow_report_rights(app):

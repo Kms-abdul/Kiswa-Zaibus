@@ -8,7 +8,7 @@ from .control import (AccessLog, Alert, AlertRule, Approval, ApprovalLog, AuditH
                       RoutingRule)
 from .masters import (Account, Customer, Item, ItemCategory, ItemPrice, MseaVoucher, Package, PackageLine, School, Student,  # noqa: F401
                       Supplier)
-from .stock import StockAdjustment, StockAdjustmentLine, StockBalance, StockLedger, Transfer, TransferLine  # noqa: F401
+from .stock import StockAdjustment, StockAdjustmentLine, StockBalance, StockBatch, StockLedger, Transfer, TransferLine  # noqa: F401
 from .purchasing import (DebitNote, GoodsReceipt, PurchaseOrder, PurchaseOrderLine, PurchaseQuote, SupplierBill,  # noqa: F401
                          SupplierPayment)
 from .sales import CreditNote, CreditNoteLine, HeldBill, Invoice, InvoiceLine, InvoicePayment  # noqa: F401

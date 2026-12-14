@@ -57,7 +57,7 @@ def create_requisition(d):
         it = item(ln.get('item_id'), b['company'])
         q = positive_int(ln.get('qty'), f'Quantity for {it.name}')
         rate = money(ln.get('rate') if ln.get('rate') not in (None, '') else it.cost)
-        po.lines.append(PurchaseOrderLine(line_no=n, item_id=it.id, qty=q, rate=rate))
+        po.lines.append(PurchaseOrderLine(line_no=n, item_id=it.id, qty=q, rate=rate, batch=stock.clean_batch(ln.get('batch'))))
         value += rate * q
     po.value = money(value)
     if d.get('supplier_id'):
@@ -183,12 +183,12 @@ def receive(po_id, d):
         share = freight * (acc * Decimal(str(ln.rate))) / accepted_value if freight else Decimal(0)
         landed = (Decimal(str(ln.rate)) + share / acc).quantize(Decimal('0.0001'))
         stock.receive_cost(po.company, ln.item_id, acc, landed)
-        stock.move(po.company, po.branch_id, ln.item_id, acc, 'GRN', grn.no, date, landed)
+        stock.move(po.company, po.branch_id, ln.item_id, acc, 'GRN', grn.no, date, landed, batch=ln.batch)
         ln.received_qty += rq
         ln.rejected_qty += rj
         ln.landed_rate = landed
         total += landed * acc
-        grn.line_items.append({'line_no': ln.line_no, 'item_id': ln.item_id, 'received': rq, 'rejected': rj, 'landed_rate': str(landed)})
+        grn.line_items.append({'line_no': ln.line_no, 'item_id': ln.item_id, 'received': rq, 'rejected': rj, 'landed_rate': str(landed), 'batch': ln.batch})
     total = money(total)
     grn.value = total
     db.add(grn)
@@ -320,7 +320,7 @@ def purchase_return(po_id, d):
     gst_rate = Decimal(str(db.val('SELECT gst_rate FROM items WHERE id=:i', i=ln.item_id) or 0))
     inv_value = money(landed * q)
     no = next_no(po.company, 'DN')
-    stock.move(po.company, po.branch_id, ln.item_id, -q, 'Purchase return', no, today(), landed)
+    stock.move(po.company, po.branch_id, ln.item_id, -q, 'Purchase return', no, today(), landed, batch=ln.batch)
     bill = db.session().query(SupplierBill).filter_by(po_id=po.id).with_for_update().first()
     if bill:
         gst = money(Decimal(str(ln.rate)) * q * gst_rate / 100)

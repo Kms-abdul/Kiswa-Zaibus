@@ -76,6 +76,10 @@ def list_items():
     if not can(g.user, 'cost', 'inv'):
         for r in rows:
             r.pop('cost', None)
+    if br:                                         # the counter chooses the batch when an item has more than one there
+        from ..services import stock as stock_svc
+        for r in rows:
+            r['batches'] = [x for x in stock_svc.batches(br, r['id']) if x['qty'] > 0] if (r.get('free') or 0) > 0 else []
     return jsonify({'total': total, 'page': page, 'size': size, 'rows': rows})
 
 
@@ -94,6 +98,7 @@ def lookup_item():
     if br and in_scope(g.user, br):
         from ..services import stock as stock_svc
         r['free'] = stock_svc.available(br, r['id'])
+        r['batches'] = [x for x in stock_svc.batches(br, r['id']) if x['qty'] > 0]
     if not can(g.user, 'cost', 'inv'):
         r.pop('cost', None)
     return jsonify(r)
@@ -345,7 +350,8 @@ def request_price_change(rows, reason):
 @bp.get('/categories')
 @login_required
 def categories():
-    return jsonify(db.clean(db.q('SELECT * FROM item_categories WHERE company IN :c ORDER BY company, name', c=tuple(_companies(request.args.get('company'))))))
+    return jsonify(db.clean(db.q('SELECT c.*, (SELECT COUNT(*) FROM items i WHERE i.company=c.company AND i.category=c.name) AS items '
+                                 'FROM item_categories c WHERE c.company IN :c ORDER BY c.company, c.name', c=tuple(_companies(request.args.get('company'))))))
 
 
 @bp.post('/categories')

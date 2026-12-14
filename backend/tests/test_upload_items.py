@@ -119,6 +119,7 @@ def test_opening_stock_upload_and_single(client):
     assert sql("SELECT qty FROM stock_balance WHERE branch_id='ZE-MYJ' AND item_id=%s", existing)[0]['qty'] == 8
     # an item that already has purchases/sales at a location still takes its old stock there, added on top
     sql("INSERT INTO stock_ledger (company, branch_id, item_id, txn_date, qty, unit_cost, txn_type, ref) VALUES ('ZE','ZE-MSA',%s,CURDATE(),10,40,'GRN','T-GRN')", existing)
+    sql("INSERT INTO stock_ledger (company, branch_id, item_id, txn_date, qty, unit_cost, txn_type, ref) VALUES ('ZE','ZE-MSA',%s,CURDATE(),-2,40,'Sale','T-SALE')", existing)
     sql("INSERT INTO stock_balance (branch_id, item_id, qty, reserved) VALUES ('ZE-MSA',%s,8,0) ON DUPLICATE KEY UPDATE qty=8", existing)
     r = client.post('/api/inventory/opening-stock', json={'company': 'ZE', 'lines': [{'location': 'ZE-MSA', 'item_code': existing, 'qty': 20, 'unit_cost': 40}]})
     assert r.status_code == 200 and r.get_json()['saved'], r.get_json()

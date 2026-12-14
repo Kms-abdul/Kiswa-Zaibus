@@ -138,6 +138,7 @@ ul.plain{margin:6px 0;padding-left:18px}
 .qty button{background:var(--sunk);border-radius:0;padding:0;width:38px;min-height:36px;font-size:18px;color:var(--ink)} .qty input{width:48px;border:0;border-radius:0;text-align:center;min-height:36px;padding:0}
 .qty span{min-width:36px;text-align:center;font-weight:600}
 label.disc{flex-direction:row;align-items:center;gap:6px;font-size:12.5px;white-space:nowrap} label.disc input{width:70px;min-height:34px;padding:4px 8px}
+label.disc select{min-height:34px;padding:4px 8px;width:auto} label.disc.need select{border-color:var(--warn,#b45309);box-shadow:0 0 0 2px rgba(180,83,9,.15)}
 .payrow{display:grid;grid-template-columns:110px 1fr;gap:6px;margin-bottom:8px} .payrow>input:nth-child(3){grid-column:1/-1} .payrow .x{position:absolute;right:0}
 .payrow{position:relative;padding-right:28px}
 .change{display:block;margin-top:6px;color:var(--ok);font-size:16px}

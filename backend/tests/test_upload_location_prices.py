@@ -128,12 +128,12 @@ def test_location_prices_upload(app):
 def test_counter_search_shows_only_stock_here(app):
     c = as_user(app, CASHIER)                                                   # works at MSA
     have = sql("SELECT i.id, i.name FROM items i JOIN stock_balance s ON s.item_id=i.id WHERE s.branch_id='ZE-MSA' AND s.qty-s.reserved>0 AND i.active=1 LIMIT 1")[0]
-    none = sql("""SELECT i.id, i.name FROM items i WHERE i.company='ZE' AND i.active=1 AND NOT EXISTS
+    none = sql("""SELECT i.id, i.name, i.barcode FROM items i WHERE i.company='ZE' AND i.active=1 AND i.barcode IS NOT NULL AND NOT EXISTS
                   (SELECT 1 FROM stock_balance s WHERE s.item_id=i.id AND s.branch_id='ZE-MSA' AND s.qty-s.reserved>0) LIMIT 1""")[0]
     rows = ok(c.get(f"/api/items?company=ZE&branch=ZE-MSA&in_stock=1&size=200&q={have['id']}"))['rows']
     assert [r['id'] for r in rows] == [have['id']] and rows[0]['free'] > 0
     assert ok(c.get(f"/api/items?company=ZE&branch=ZE-MSA&in_stock=1&q={none['id']}"))['rows'] == []
     rows = ok(c.get(f"/api/items?company=ZE&branch=ZE-MSA&q={none['id']}"))['rows']     # "Show all items": listed, with 0 free
     assert rows and rows[0]['free'] <= 0
-    assert ok(c.get(f"/api/items/lookup?code={none['id']}&branch=ZE-MSA"))['free'] <= 0
+    assert ok(c.get(f"/api/items/lookup?code={none['barcode']}&branch=ZE-MSA"))['free'] <= 0
     assert c.get('/api/items?company=ZE&branch=ZE-KPH&in_stock=1').status_code == 403  # another location's stock

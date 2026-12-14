@@ -158,6 +158,21 @@ def voucher_checks(v, company, lines, total):
 
 
 # ---------------------------------------------------------------- post a sale
+def _sale_batch(branch_id, ln, raw, dq):
+    """The batch a bill line sells -> (batch | None, fixed). The cashier's choice ('batch' in the line; '' = stock without a
+    batch) is used as given. Otherwise: one batch in stock is taken automatically; several need the cashier to choose. A line
+    delivered later decides at delivery."""
+    if raw.get('batch') is not None:
+        return stock.clean_batch(raw['batch']), True
+    if not dq:
+        return None, False
+    opts = [o for o in stock.batches(branch_id, ln['item_id']) if o['qty'] > 0]
+    if len(opts) > 1:
+        names = ', '.join(f"{o['batch'] or 'no batch'} ({o['qty']})" for o in opts)
+        raise bad(f"{ln['description']}: choose the batch being sold: {names}.", 'batch_required', item=ln['item_id'], batches=opts)
+    return (opts[0]['batch'], True) if opts else (None, False)
+
+
 def post_invoice(d, *, approved=None):
     """d: {branch_id, adm_no?, customer_id?, lines:[{item_id, qty, disc_pct?, delivered_qty?, package_name?}],
            payments:[{mode, amount, ref?}], voucher_no?, pending_reason?, place_of_supply?, counter?,
@@ -205,6 +220,7 @@ def post_invoice(d, *, approved=None):
         delivered.append(dq)
     if any(dq < ln['qty'] for dq, ln in zip(delivered, lines)) and not str(d.get('pending_reason') or '').strip():
         raise bad('Give the reason for the pending delivery.', 'pending_reason_required')
+    chosen = [_sale_batch(b['id'], ln, raw, dq) for ln, raw, dq in zip(lines, d['lines'], delivered)]
 
     # payments
     pays = []
@@ -301,11 +317,11 @@ def post_invoice(d, *, approved=None):
     if approved and short:
         inv.override_by, inv.override_reason = approved.get('by'), d.get('stock_override_reason')
     cost = Decimal(0)
-    for n, (ln, dq) in enumerate(zip(lines, delivered), 1):
+    for n, (ln, dq, bt) in enumerate(zip(lines, delivered, chosen), 1):
         it = item(ln['item_id'])
         inv.lines.append(InvoiceLine(line_no=n, item_id=it.id, description=ln['description'], hsn=ln['hsn'], qty=ln['qty'], rate=ln['rate'],
                                      std_rate=ln.get('std_rate'), disc_pct=ln['disc_pct'], gst_rate=ln['gst_rate'], taxable=ln['taxable'], tax=ln['tax'], amount=ln['amount'],
-                                     unit_cost=it.cost, delivered_qty=dq, package_name=ln.get('package_name')))
+                                     unit_cost=it.cost, delivered_qty=dq, package_name=ln.get('package_name'), batch=bt[0]))
         cost += Decimal(str(it.cost)) * dq
     for n, p in enumerate(pays, 1):
         inv.payments.append(InvoicePayment(line_no=n, mode=p['mode'], amount=p['amount'], ref=p['ref']))
@@ -330,9 +346,10 @@ def post_invoice(d, *, approved=None):
         jl += [{'account': '5000', 'branch': b['id'], 'debit': cost}, {'account': '1300', 'branch': b['id'], 'credit': cost}]
     j = ledger.post(co, today(), 'Sale', inv.no, f"Sale {inv.no} · {cust.name}", jl, approval_no=(approved or {}).get('approval_no'))
     inv.journal_no = j.no
-    for ln, dq in zip(inv.lines, delivered):
+    for ln, dq, bt in zip(inv.lines, delivered, chosen):
         if dq:
-            stock.move(co, b['id'], ln.item_id, -dq, 'Sale', inv.no, today(), ln.unit_cost, allow_negative=bool(approved and short))
+            stock.move(co, b['id'], ln.item_id, -dq, 'Sale', inv.no, today(), ln.unit_cost, allow_negative=bool(approved and short),
+                       batch=bt[0], any_batch=not bt[1])
     if voucher:
         used = dict(voucher.used_qty or {})
         for ln in lines:
@@ -399,7 +416,9 @@ def deliver_pending(invoice_id, qtys):
         if q < 0 or q > pending:
             raise bad(f'Line {ln.line_no}: deliver between 0 and {pending}.', 'bad_quantity')
         if q:
-            stock.move(inv.company, inv.branch_id, ln.item_id, -q, 'Sale (delivery)', inv.no, today(), ln.unit_cost)
+            parts = stock.move(inv.company, inv.branch_id, ln.item_id, -q, 'Sale (delivery)', inv.no, today(), ln.unit_cost, batch=ln.batch)
+            if ln.batch is None and len({p_[0] for p_ in parts}) == 1:
+                ln.batch = parts[0][0]
             ln.delivered_qty += q
             cost += Decimal(str(ln.unit_cost)) * q
             moved = True
@@ -531,7 +550,8 @@ def execute_return(inv, p, approval_no=None):
         from_delivered = q - from_pending
         restock = from_delivered and not damaged
         if restock:
-            stock.move(co, br, ln.item_id, from_delivered, 'Cancellation' if cn.kind == 'Cancellation' else 'Sales return', cn.no, today(), ln.unit_cost)
+            stock.move(co, br, ln.item_id, from_delivered, 'Cancellation' if cn.kind == 'Cancellation' else 'Sales return', cn.no, today(), ln.unit_cost,
+                       batch=ln.batch)                      # back into the batch it was sold from
         cost += Decimal(str(ln.unit_cost)) * from_delivered
         ln.returned_qty += q
         cn.lines.append(CreditNoteLine(line_no=n, invoice_line_no=ln.line_no, item_id=ln.item_id, qty=q,

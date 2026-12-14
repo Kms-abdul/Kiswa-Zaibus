@@ -69,7 +69,7 @@ function PoDetail({ id, onClose }: { id: number; onClose: () => void }) {
       {(early || po.status === 'PO approved') && can('cancel', 'pur') && <ConfirmBtn label="Cancel PO" busy={busy} onConfirm={() => post('cancel', { reason: reason || 'Not needed' }, () => 'PO cancelled.')} />}
     </>}>
       <Kv items={[['Company', co(po.company)], ['Location', po.branch_id], ['Supplier', po.supplier_name], ['Needed by', day(po.required_by)], ['Value', inr(po.value)], ['Freight', po.freight ? inr(po.freight) : undefined], ['Notes', po.notes]]} />
-      <DataTable rows={po.lines} keyOf={r => r.line_no} cols={[{ key: 'name', label: 'Item', primary: true }, { key: 'qty', label: 'Qty', align: 'r' },
+      <DataTable rows={po.lines} keyOf={r => r.line_no} cols={[{ key: 'name', label: 'Item', primary: true }, { key: 'batch', label: 'Batch', render: r => r.batch || '—' }, { key: 'qty', label: 'Qty', align: 'r' },
         { key: 'rate', label: 'Rate', align: 'r', render: r => inr(r.rate) }, { key: 'received_qty', label: 'Received', align: 'r' }, { key: 'rejected_qty', label: 'Rejected', align: 'r' }, { key: 'returned_qty', label: 'Returned', align: 'r' }]} />
       {po.quotes?.length > 0 && <><h4>Quotes</h4><DataTable rows={po.quotes} keyOf={r => r.supplier_id} cols={[{ key: 'supplier_name', label: 'Supplier', primary: true },
         { key: 'total', label: 'Total', align: 'r', render: r => inr(r.rates.reduce((s: number, x: string, i: number) => s + Number(x) * po.lines[i].qty, 0)) },
@@ -103,7 +103,7 @@ function ReceiveForm({ po, busy, onSave, onCancel }: { po: any; busy: boolean; o
   const [freight, setFreight] = useState('');
   return <Panel title="Goods receipt (GRN)"><div className="form">
     {po.lines.map((l: any) => <div className="grid2" key={l.line_no}>
-      <Field label={`${l.name} — received (open ${l.qty - l.received_qty})`}><input inputMode="numeric" value={rec[l.line_no].r} onChange={e => setRec(x => ({ ...x, [l.line_no]: { ...x[l.line_no], r: e.target.value } }))} /></Field>
+      <Field label={`${l.name}${l.batch ? ` · batch ${l.batch}` : ''} — received (open ${l.qty - l.received_qty})`}><input inputMode="numeric" value={rec[l.line_no].r} onChange={e => setRec(x => ({ ...x, [l.line_no]: { ...x[l.line_no], r: e.target.value } }))} /></Field>
       <Field label="of which rejected"><input inputMode="numeric" value={rec[l.line_no].j} onChange={e => setRec(x => ({ ...x, [l.line_no]: { ...x[l.line_no], j: e.target.value } }))} /></Field></div>)}
     <div className="grid2"><Field label="Date"><input type="date" value={date} onChange={e => setDate(e.target.value)} /></Field>
       <Field label="Freight (₹)" hint="Spread over accepted items as landed cost"><input inputMode="decimal" value={freight} onChange={e => setFreight(e.target.value)} placeholder={String(po.freight || 0)} /></Field></div>
@@ -137,23 +137,26 @@ function ReturnForm({ po, busy, onSave, onCancel }: { po: any; busy: boolean; on
 function NewPo({ onClose }: { onClose: (id?: number) => void }) {
   const { org } = useAuth();
   const [branch, setBranch] = useState('');
-  const [lines, setLines] = useState<{ item_id: string; name: string; qty: string; rate: string }[]>([]);
+  const [lines, setLines] = useState<{ item_id: string; name: string; qty: string; rate: string; batch: string }[]>([]);
+  const [batch, setBatch] = useState('');
   const [requiredBy, setRequiredBy] = useState('');
   const [notes, setNotes] = useState('');
   const [run, busy] = useAction();
   const company = org?.branches.find(b => b.id === branch)?.company;
   const save = async () => {
     const r: any = await run(() => api('/purchasing/orders', { body: { branch_id: branch, required_by: requiredBy || undefined, notes,
-      lines: lines.map(l => ({ item_id: l.item_id, qty: Number(l.qty), rate: l.rate === '' ? undefined : Number(l.rate) })) } }), (x: any) => `Requisition ${x.no} raised.`);
+      lines: lines.map(l => ({ item_id: l.item_id, qty: Number(l.qty), rate: l.rate === '' ? undefined : Number(l.rate), batch: l.batch.trim() || undefined })) } }), (x: any) => `Requisition ${x.no} raised.`);
     if (r) onClose(r.id);
   };
   return <Modal wide title="New requisition" onClose={() => onClose()} footer={<><Btn onClick={() => onClose()}>Cancel</Btn><Btn kind="pri" busy={busy} disabled={!branch || !lines.length} onClick={save}>Raise requisition</Btn></>}>
     <div className="form grid2"><BranchSelect value={branch} onChange={v => { setBranch(v); setLines([]); }} label="For location" />
-      <Field label="Needed by"><input type="date" value={requiredBy} onChange={e => setRequiredBy(e.target.value)} /></Field></div>
-    {branch && <ItemSearch company={company} onPick={it => setLines(ls => [...ls, { item_id: it.id, name: `${it.name} ${it.size || ''}`, qty: '1', rate: '' }])} />}
+      <Field label="Needed by"><input type="date" value={requiredBy} onChange={e => setRequiredBy(e.target.value)} /></Field>
+      <Field label="Batch / edition for these items" hint="e.g. 2026-27. Filled on each item you add; change it per line if needed."><input value={batch} maxLength={20} onChange={e => setBatch(e.target.value)} placeholder="2026-27" /></Field></div>
+    {branch && <ItemSearch company={company} onPick={it => setLines(ls => [...ls, { item_id: it.id, name: `${it.name} ${it.size || ''}`, qty: '1', rate: '', batch }])} />}
     <ul className="cart">{lines.map((l, i) => <li key={i}><div className="cart-name">{l.name}</div><div className="cart-ctrl">
       <label className="disc">Qty<input inputMode="numeric" value={l.qty} onChange={e => setLines(ls => ls.map((x, j) => (j === i ? { ...x, qty: e.target.value } : x)))} /></label>
       <label className="disc">Rate<input inputMode="decimal" value={l.rate} placeholder="cost" onChange={e => setLines(ls => ls.map((x, j) => (j === i ? { ...x, rate: e.target.value } : x)))} /></label>
+      <label className="disc">Batch<input value={l.batch} maxLength={20} placeholder="2026-27" onChange={e => setLines(ls => ls.map((x, j) => (j === i ? { ...x, batch: e.target.value } : x)))} /></label>
       <button className="x" onClick={() => setLines(ls => ls.filter((_, j) => j !== i))} aria-label="Remove">×</button></div></li>)}</ul>
     <Field label="Notes" wide><input value={notes} onChange={e => setNotes(e.target.value)} /></Field>
   </Modal>;

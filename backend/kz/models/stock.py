@@ -30,8 +30,19 @@ class StockLedger(Base):
     unit_cost: Mapped[Decimal] = mapped_column(COST)
     txn_type: Mapped[str] = mapped_column(String(30))         # Opening stock, GRN, Sale, Sales return, Transfer out/in, Adjustment ...
     ref: Mapped[str] = mapped_column(String(40), index=True)
+    batch: Mapped[Optional[str]] = mapped_column(String(20))           # edition / year of the stock moved (NULL = no batch)
     created_by: Mapped[Optional[str]] = mapped_column(String(16))
     created_at: Mapped[dt.datetime] = created_at()
+
+
+class StockBatch(Base):
+    """Named batch quantities at a location. Stock without a batch = stock_balance.qty minus these."""
+    __tablename__ = 'stock_batches'
+    branch_id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    item_id: Mapped[str] = mapped_column(String(24), primary_key=True)
+    batch: Mapped[str] = mapped_column(String(20), primary_key=True)
+    qty: Mapped[int] = mapped_column(Integer, server_default='0')
+    first_in: Mapped[dt.date]
 
 
 class Transfer(Base):

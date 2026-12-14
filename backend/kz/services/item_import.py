@@ -56,6 +56,7 @@ STOCK_COLS = [
     ('item_code', 'Item code', False, 'Existing item code (KG-0001). Leave empty for an item that is not in the system yet: fill the item columns and it is created.'),
     ('qty', 'Quantity', True, 'Whole number on hand at that location.'),
     ('unit_cost', 'Unit cost', True, 'Cost per unit in rupees, excluding GST.'),
+    ('batch', 'Batch', False, 'Edition / year of this stock, e.g. 2026-27. Optional; the same item can have rows for several batches.'),
 ] + ITEM_COLS
 PRICE_COLS = [
     ('item_code', 'Item code', True, 'Item code, e.g. ZE-0002. The template lists every active item; copy a row for more locations.'),
@@ -393,12 +394,14 @@ def opening_stock(company, rows_in, on_date, dry_run=True, source='upload'):
                     cost = Decimal(str(it['cost']))
                 else:
                     raise bad('Unit cost is required (cost per unit excluding GST).', 'bad_amount')
-            if (br, item_ref) in pairs:
-                raise bad(f'Same item and location as row {pairs[(br, item_ref)]} of this file.', 'duplicate_in_file')
-            pairs[(br, item_ref)] = n
+            bt = stock.clean_batch(row.get('batch'))
+            rec['batch'] = bt
+            if (br, item_ref, bt) in pairs:
+                raise bad(f'Same item, location and batch as row {pairs[(br, item_ref, bt)]} of this file.', 'duplicate_in_file')
+            pairs[(br, item_ref, bt)] = n
             if it is not None:
-                prev = db.one("SELECT ref FROM stock_ledger WHERE branch_id=:b AND item_id=:i AND txn_type='Opening stock' AND txn_date=:d AND qty=:q LIMIT 1",
-                              b=br, i=it['id'], d=on_date, q=qty)
+                prev = db.one("SELECT ref FROM stock_ledger WHERE branch_id=:b AND item_id=:i AND txn_type='Opening stock' AND txn_date=:d AND qty=:q "
+                              "AND COALESCE(batch, '')=:bt LIMIT 1", b=br, i=it['id'], d=on_date, q=qty, bt=bt or '')
                 if prev:
                     rec.update(status='skipped', message=f'The same opening stock ({qty} on {on_date}) was already added at {br} ({prev["ref"]}), '
                                                          'so it is not added twice. Use another date or Edit stock if this is more stock.')
@@ -406,7 +409,7 @@ def opening_stock(company, rows_in, on_date, dry_run=True, source='upload'):
                     continue
                 rec['on_hand'] = int(db.val('SELECT qty FROM stock_balance WHERE branch_id=:b AND item_id=:i', b=br, i=it['id']) or 0)
             rec.update(status='new' if it is None else 'ok', qty=qty, unit_cost=float(cost), value=float(money(cost * qty)), _ref=item_ref, _cost=cost)
-            rec['message'] = ('New item + ' if it is None else '') + f'{qty} at {br}' + (
+            rec['message'] = ('New item + ' if it is None else '') + f'{qty} at {br}' + (f', batch {bt}' if bt else '') + (
                 f' (adds to {rec["on_hand"]} already in the system = {rec["on_hand"] + qty})' if rec.get('on_hand') else '')
         except ApiError as e:
             rec.update(status='error', message=e.message)
@@ -437,7 +440,7 @@ def opening_stock(company, rows_in, on_date, dry_run=True, source='upload'):
             iid = k
         r['item_id'] = iid
         stock.receive_cost(company, iid, r['qty'], cost)
-        stock.move(company, r['location'], iid, r['qty'], 'Opening stock', ref, on_date, cost)
+        stock.move(company, r['location'], iid, r['qty'], 'Opening stock', ref, on_date, cost, batch=r.get('batch'))
         by_branch[r['location']] = by_branch.get(r['location'], Decimal(0)) + cost * r['qty']
     lines = []
     for br, v in sorted(by_branch.items()):

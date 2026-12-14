@@ -302,7 +302,41 @@ def category_update(co, name):
     for k in ('isbn_required', 'active'):
         if k in d:
             f[k] = 1 if d[k] else 0
+    new = re.sub(r'\s+', ' ', str(d.get('name') or '')).strip()
+    if new and new != name:                              # rename: only while nothing uses the category
+        _category_unused(co, name, 'renamed')
+        if len(new) > 60:
+            raise bad('A category name can be at most 60 characters.', 'invalid')
+        if db.val('SELECT COUNT(*) FROM item_categories WHERE company=:c AND name=:n', c=co, n=new) and new.lower() != name.lower():
+            raise conflict(f'The category {new} already exists.', 'duplicate_category')
+        db.run('UPDATE item_categories SET name=:n WHERE company=:c AND name=:o', n=new, c=co, o=name)
+        audit.write('Item category renamed', f'{co} {name}', old=name, new=new, category='master', company=co)
+        name = new
     return jsonify(_update('item_categories', ['company', 'name'], [co, name], f, 'Item category', f'{co} {name}'))
+
+
+def _category_unused(co, name, what):
+    """A category can be renamed or deleted only while no item, discount scheme, package or MSEA voucher refers to it."""
+    if not db.one('SELECT 1 FROM item_categories WHERE company=:c AND name=:n', c=co, n=name):
+        raise not_found('Item category not found.')
+    uses = [(db.val('SELECT COUNT(*) FROM items WHERE company=:c AND category=:n', c=co, n=name), 'item(s)'),
+            (db.val('SELECT COUNT(*) FROM discount_schemes WHERE company=:c AND category=:n', c=co, n=name), 'discount scheme(s)'),
+            (db.val('SELECT COUNT(*) FROM package_lines l JOIN packages p ON p.id=l.package_id WHERE p.company=:c AND l.category=:n', c=co, n=name), 'package line(s)'),
+            (db.val("SELECT COUNT(*) FROM msea_vouchers WHERE company=:c AND JSON_CONTAINS_PATH(entitlement, 'one', :p)", c=co,
+                    p='$."' + name.replace('"', '') + '"'), 'MSEA voucher(s)')]
+    used = [f'{n} {label}' for n, label in uses if n]
+    if used:
+        raise conflict(f'{name} cannot be {what}: it is used by ' + ', '.join(used) + '. Move them to another category first, '
+                       'or mark the category inactive.', 'category_in_use')
+
+
+@bp.delete('/categories/<co>/<path:name>')
+@require('master', 'inv')
+def category_delete(co, name):
+    _category_unused(co, name, 'deleted')
+    db.run('DELETE FROM item_categories WHERE company=:c AND name=:n', c=co, n=name)
+    audit.write('Item category deleted', f'{co} {name}', old=name, category='master', company=co)
+    return jsonify({'ok': True})
 
 
 @bp.put('/suppliers/<sid>')

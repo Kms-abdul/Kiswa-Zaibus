@@ -5,7 +5,7 @@ import { api, download } from '../api';
 import { useAuth } from '../auth';
 import { day, inr, num } from '../format';
 import { BulkUpload } from '../ui/BulkUpload';
-import { BranchSelect, Btn, DataTable, Empty, Field, Modal, Page, Panel, Tabs, useAction, useLoad, useUrlState } from '../ui/kit';
+import { BranchSelect, Btn, DataTable, Empty, Field, Modal, Page, Panel, Pill, Tabs, useAction, useLoad, useUrlState } from '../ui/kit';
 
 export default function Stock() {
   const { can } = useAuth();
@@ -52,16 +52,57 @@ function LedgerModal({ row, onClose }: { row: any; onClose: () => void }) {
   const { data, reload } = useLoad<any[]>(() => api(`/inventory/ledger?branch=${branch}&item=${item}`), [branch, item]);
   const [fix, setFix] = useState(!!row.edit);
   const [add, setAdd] = useState(false);
+  const { data: bats, reload: reloadB } = useLoad<any[]>(() => api(`/inventory/batches?branch=${branch}&item=${item}`), [branch, item]);
+  const again = () => { reload(); reloadB(); };
+  const [chg, setChg] = useState<{ from: string | null; qty: number } | null>(null);
+  const canChg = can('add', 'inv') && (bats || []).length > 0;
+  const openChg = (from: string | null, want?: number) => {
+    const have = (bats || []).find(b => b.batch === from)?.qty || 0;
+    const first = have ? from : (bats || [])[0]?.batch ?? null;
+    setChg({ from: first, qty: Math.min(want || Infinity, (bats || []).find(b => b.batch === first)?.qty || 0) }); setAdd(false); setFix(false);
+  };
   return <Modal wide title={`${name} · ${branch}`} onClose={onClose}>
     <div className="row"><span>On hand <b>{num(row.qty)}</b>{row.reserved ? <> · reserved {num(row.reserved)}</> : null}</span>
       <span className="grow" />
       {can('upload', 'inv') && can('cost', 'inv') && !add && <Btn kind="pri" onClick={() => { setAdd(true); setFix(false); }}>Add opening stock</Btn>}
-      {can('add', 'inv') && !fix && <Btn onClick={() => { setFix(true); setAdd(false); }}>Correct quantity</Btn>}</div>
-    {add && <AddOpening row={row} onDone={() => { setAdd(false); reload(); }} onCancel={() => setAdd(false)} />}
-    {fix && <CorrectQty row={row} onDone={() => { setFix(false); reload(); }} onCancel={() => setFix(false)} />}
+      {canChg && !chg && <Btn onClick={() => openChg(null)}>Change batch</Btn>}
+      {can('add', 'inv') && !fix && <Btn onClick={() => { setFix(true); setAdd(false); setChg(null); }}>Correct quantity</Btn>}</div>
+    {bats && bats.some(b => b.batch) && <p className="row">By batch:&nbsp;{bats.map(b => <Pill key={b.batch ?? ''} s={`${b.batch || 'No batch'}: ${num(b.qty)}`} tone={b.batch ? 'info' : undefined} />)}</p>}
+    {add && <AddOpening row={row} onDone={() => { setAdd(false); again(); }} onCancel={() => setAdd(false)} />}
+    {chg && bats && <ChangeBatch row={row} batches={bats} start={chg} onDone={() => { setChg(null); again(); }} onCancel={() => setChg(null)} />}
+    {fix && <CorrectQty row={row} onDone={() => { setFix(false); again(); }} onCancel={() => setFix(false)} />}
     <DataTable rows={data ? [...data].reverse() : null} keyOf={r => r.created_at + r.ref} cols={[{ key: 'txn_date', label: 'Date', render: r => day(r.txn_date) }, { key: 'txn_type', label: 'Type' },
-      { key: 'ref', label: 'Ref', primary: true }, { key: 'qty', label: 'Qty', align: 'r', render: r => (r.qty > 0 ? '+' : '') + r.qty }, { key: 'balance', label: 'Balance', align: 'r' }]} empty="No movements." />
+      { key: 'ref', label: 'Ref', primary: true }, { key: 'batch', label: 'Batch', render: r => (canChg && r.qty > 0 && r.txn_type !== 'Batch change'
+        ? <button type="button" className="link" title="Change the batch of this stock" onClick={() => openChg(r.batch ?? null, r.qty)}>{r.batch || 'Set batch'} ✎</button>
+        : r.batch || '—') }, { key: 'qty', label: 'Qty', align: 'r', render: r => (r.qty > 0 ? '+' : '') + r.qty }, { key: 'balance', label: 'Balance', align: 'r' }]} empty="No movements." />
   </Modal>;
+}
+
+function ChangeBatch({ row, batches, start, onDone, onCancel }: { row: any; batches: any[]; start: { from: string | null; qty: number }; onDone: () => void; onCancel: () => void }) {
+  const [from, setFrom] = useState<string>(start.from ?? '');
+  const [to, setTo] = useState('');
+  const [qty, setQty] = useState(String(start.qty || ''));
+  const [reason, setReason] = useState('');
+  const [run, busy] = useAction();
+  const have = batches.find(b => (b.batch ?? '') === from)?.qty || 0;
+  const n = /^\d+$/.test(qty.trim()) ? Number(qty) : 0;
+  const ok = n > 0 && n <= have && to.trim() !== from && (to.trim() || from);
+  const save = async () => {
+    const r = await run(() => api('/inventory/batches/change', { body: { branch: row.branch_id, item: row.item_id, from: from || null, to: to.trim() || null, qty: n, reason } }),
+      () => `${n} moved from ${from || 'no batch'} to ${to.trim() || 'no batch'}.`);
+    if (r) onDone();
+  };
+  return <div className="panel-sub">
+    <div className="form grid2">
+      <Field label="From batch"><select value={from} onChange={e => { setFrom(e.target.value); setQty(String(batches.find(b => (b.batch ?? '') === e.target.value)?.qty || '')); }}>
+        {batches.map(b => <option key={b.batch ?? ''} value={b.batch ?? ''}>{b.batch || 'No batch'} ({num(b.qty)})</option>)}</select></Field>
+      <Field label="To batch" hint="e.g. 2025-26. Leave blank for “no batch”."><input value={to} maxLength={20} onChange={e => setTo(e.target.value)} placeholder="2025-26" autoFocus /></Field>
+      <Field label="Quantity" hint={`Up to ${num(have)}. On hand stays ${num(row.qty)}.`}><input inputMode="numeric" value={qty} onChange={e => setQty(e.target.value)} /></Field>
+      <Field label="Reason (optional)"><input value={reason} onChange={e => setReason(e.target.value)} placeholder="e.g. old stock is the 2025-26 edition" /></Field>
+    </div>
+    <p className="muted small">Shown in the history below as a “Batch change” and kept in the audit trail.</p>
+    <div className="row"><Btn onClick={onCancel}>Cancel</Btn><Btn kind="pri" busy={busy} disabled={!ok} onClick={save}>Change batch</Btn></div>
+  </div>;
 }
 
 function AddOpening({ row, onDone, onCancel }: { row: any; onDone: () => void; onCancel: () => void }) {
@@ -69,12 +110,13 @@ function AddOpening({ row, onDone, onCancel }: { row: any; onDone: () => void; o
   const [date, setDate] = useState(todayIso);
   const [qty, setQty] = useState('');
   const [cost, setCost] = useState(row.cost ? String(Number(row.cost)) : '');
+  const [batch, setBatch] = useState('');
   const [run, busy] = useAction();
   const n = /^\d+$/.test(qty.trim()) ? Number(qty) : 0;
   const save = async () => {
     const company = String(row.item_id).split('-')[0];
-    const r = await run(() => api('/inventory/opening-stock', { body: { company, date, lines: [{ location: row.branch_id, item_code: row.item_id, qty: n, unit_cost: Number(cost) }] } }),
-      (x: any) => `Added ${n} as opening stock on ${day(date)} (${x.ref}).`);
+    const r = await run(() => api('/inventory/opening-stock', { body: { company, date, lines: [{ location: row.branch_id, item_code: row.item_id, qty: n, unit_cost: Number(cost), batch: batch.trim() || undefined }] } }),
+      (x: any) => `Added ${n}${batch.trim() ? ` (batch ${batch.trim()})` : ''} as opening stock on ${day(date)} (${x.ref}).`);
     if (r) onDone();
   };
   return <div className="panel-sub">
@@ -84,6 +126,7 @@ function AddOpening({ row, onDone, onCancel }: { row: any; onDone: () => void; o
         <input inputMode="numeric" value={qty} onChange={e => setQty(e.target.value)} autoFocus /></Field>
       <Field label="Unit cost (₹, excl. GST)" hint={n && cost ? `Value ${inr(n * Number(cost))}` : 'Purchase cost per piece'}>
         <input inputMode="decimal" value={cost} onChange={e => setCost(e.target.value)} /></Field>
+      <Field label="Batch / edition" hint="e.g. 2025-26. Optional."><input value={batch} maxLength={20} onChange={e => setBatch(e.target.value)} placeholder="2026-27" /></Field>
     </div>
     <p className="muted small">Shown in the history below as “Opening stock +{n || 'N'}” on that date, and posted to stock value and the opening balance.</p>
     <div className="row"><Btn onClick={onCancel}>Cancel</Btn><Btn kind="pri" busy={busy} disabled={!n || cost === '' || Number(cost) < 0 || !date} onClick={save}>Add {n || ''} to stock</Btn></div>
@@ -111,8 +154,8 @@ function CorrectQty({ row, onDone, onCancel }: { row: any; onDone: () => void; o
   </div>;
 }
 
-type Line = { location: string; item_code: string; label: string; qty: string; unit_cost: string };
-const blank = (): Line => ({ location: '', item_code: '', label: '', qty: '', unit_cost: '' });
+type Line = { location: string; item_code: string; label: string; qty: string; unit_cost: string; batch: string };
+const blank = (): Line => ({ location: '', item_code: '', label: '', qty: '', unit_cost: '', batch: '' });
 
 function OpeningStock({ onClose }: { onClose: () => void }) {
   const { org } = useAuth();
@@ -140,7 +183,7 @@ function EnterLines({ company, date }: { company: string; date: string }) {
   const total = lines.reduce((s, l) => s + (Number(l.qty) || 0) * (Number(l.unit_cost) || 0), 0);
   const ready = lines.every(l => l.location && l.item_code && /^\d+$/.test(l.qty) && Number(l.qty) > 0 && l.unit_cost !== '' && Number(l.unit_cost) >= 0);
   const post = async () => {
-    const r = await run(() => api('/inventory/opening-stock', { body: { company, date, lines: lines.map(({ label, ...l }) => ({ ...l, qty: Number(l.qty), unit_cost: Number(l.unit_cost) })) } }),
+    const r = await run(() => api('/inventory/opening-stock', { body: { company, date, lines: lines.map(({ label, ...l }) => ({ ...l, qty: Number(l.qty), unit_cost: Number(l.unit_cost), batch: l.batch.trim() || undefined })) } }),
       (x: any) => `Opening stock posted: ${x.ref} (${num(x.units)} units, ${inr(x.value)}).`);
     if (r) setLines([blank()]);
   };
@@ -149,10 +192,11 @@ function EnterLines({ company, date }: { company: string; date: string }) {
       <BranchSelect value={l.location} company={company} onChange={v => set(i, 'location', v)} />
       <ItemPick company={company} value={l} onPick={(code, label) => setLines(ls => ls.map((x, j) => (j === i ? { ...x, item_code: code, label } : x)))} />
       <Field label="Quantity"><input inputMode="numeric" value={l.qty} onChange={e => set(i, 'qty', e.target.value)} /></Field>
+      <Field label="Batch / edition" hint="e.g. 2025-26. Optional."><input value={l.batch} maxLength={20} onChange={e => set(i, 'batch', e.target.value)} /></Field>
       <Field label="Unit cost (₹, excl. GST)"><div className="row"><input inputMode="decimal" value={l.unit_cost} onChange={e => set(i, 'unit_cost', e.target.value)} />
         {lines.length > 1 && <button className="x" onClick={() => setLines(ls => ls.filter((_, j) => j !== i))} aria-label="Remove line">×</button>}</div></Field>
     </div>)}
-    <div className="row"><Btn onClick={() => setLines(ls => [...ls, { ...blank(), location: ls[ls.length - 1]?.location || '' }])}>+ Add item</Btn>
+    <div className="row"><Btn onClick={() => setLines(ls => [...ls, { ...blank(), location: ls[ls.length - 1]?.location || '', batch: ls[ls.length - 1]?.batch || '' }])}>+ Add item</Btn>
       <span className="muted">Total at cost {inr(total)}</span>
       <Btn kind="pri" busy={busy} disabled={!ready} onClick={post}>Post opening stock</Btn></div>
     <p className="muted small">An item that is not in the system yet: add it on the Items screen first, or use Upload Excel, which can create it.</p>

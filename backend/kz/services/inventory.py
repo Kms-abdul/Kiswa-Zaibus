@@ -113,8 +113,17 @@ def receive_transfer(tid, received):
         ln.received_qty, ln.damaged_qty = rq, dm
         good = rq - dm
         cost = Decimal(str(ln.unit_cost))
-        if good:
-            stock.move(t.company, t.to_branch, ln.item_id, good, 'Transfer in', t.no, today(), cost)
+        if good:                                   # the batches that left the sending location arrive, oldest first
+            sent_b = db.q("SELECT batch, -SUM(qty) q FROM stock_ledger WHERE ref=:r AND item_id=:i AND branch_id=:b AND txn_type='Transfer out' "
+                          "GROUP BY batch ORDER BY MIN(id)", r=t.no, i=ln.item_id, b=t.from_branch)
+            left = good
+            for x in sent_b:
+                q_ = min(left, int(x['q'] or 0))
+                if q_:
+                    stock.move(t.company, t.to_branch, ln.item_id, q_, 'Transfer in', t.no, today(), cost, batch=x['batch'])
+                    left -= q_
+            if left:
+                stock.move(t.company, t.to_branch, ln.item_id, left, 'Transfer in', t.no, today(), cost)
         acc += good * cost
         loss += (ln.qty - good) * cost
         sent += ln.qty * cost

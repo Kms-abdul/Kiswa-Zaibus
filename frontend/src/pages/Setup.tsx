@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
 import { useAuth } from '../auth';
-import { co, day, inr } from '../format';
+import { co, day, inr, num } from '../format';
 import { RecordForm, useCustomFields, type Spec } from '../ui/forms';
 import RolePermissions from './RolePermissions';
 import { Btn, ConfirmBtn, DataTable, ItemSearch, Kv, Modal, Page, Panel, Pill, StudentSearch, useAction, useLoad, useUrlState } from '../ui/kit';
@@ -174,15 +174,21 @@ const GST: [string, string][] = ['0', '5', '12', '18', '28', '40'].map(g => [g, 
 function Categories({ edit }: { edit: boolean }) {
   const { org } = useAuth();
   const l = useLoad<any[]>(() => api('/categories'), []);
-  return <Master title="Item categories" rows={l.data} edit={edit} keyOf={r => r.company + r.name} blank={{ company: org?.companies[0]?.code, gst_rate: '5', active: true }} cols={[
+  const [run, busy] = useAction();
+  const rows = l.data ? l.data.map(r => ({ ...r, orig: r.name })) : null;
+  return <Master title="Item categories" rows={rows} edit={edit} keyOf={r => r.company + r.name} blank={{ company: org?.companies[0]?.code, gst_rate: '5', active: true }} cols={[
     { key: 'name', label: 'Category', primary: true }, { key: 'company', label: 'Co', render: (r: any) => co(r.company) }, { key: 'hsn', label: 'HSN' },
     { key: 'gst_rate', label: 'GST', align: 'r', render: (r: any) => r.gst_rate + '%' }, { key: 'max_disc', label: 'Max disc', align: 'r', hideSmall: true, render: (r: any) => (r.max_disc != null ? r.max_disc + '%' : '') },
-    { key: 'active', label: 'Status', render: (r: any) => yes(r.active) }]}
+    { key: 'items', label: 'Items', align: 'r', render: (r: any) => num(r.items || 0) }, { key: 'active', label: 'Status', render: (r: any) => yes(r.active) }]}
     specs={[{ k: 'company', label: 'Company', type: 'select', required: true, lockOnEdit: true, options: (org?.companies || []).map(c => [c.code, c.name]) },
-      { k: 'name', label: 'Category name', required: true, lockOnEdit: true }, { k: 'hsn', label: 'HSN code' }, { k: 'gst_rate', label: 'GST rate', type: 'select', options: GST },
+      { k: 'name', label: 'Category name', required: true, lockOnEdit: true, show: (v: any) => !v.orig || v.items > 0,
+        hint: 'Used by items, so the name cannot change. Mark it inactive to stop using it.' },
+      { k: 'name', label: 'Category name', required: true, show: (v: any) => !!v.orig && !v.items, hint: 'No items use this category, so it can be renamed or deleted.' }, { k: 'hsn', label: 'HSN code' }, { k: 'gst_rate', label: 'GST rate', type: 'select', options: GST },
       { k: 'max_disc', label: 'Maximum discount % (blank = role limit)', type: 'number' }, { k: 'isbn_required', label: 'ISBN required (books)', type: 'check' }, { k: 'active', label: 'Active', type: 'check' }]}
-    save={(v, n) => reload(l, n ? api('/categories', { body: v }) : api(`/setup/categories/${v.company}/${encodeURIComponent(v.name)}`, { method: 'PUT',
-      body: { hsn: v.hsn, gst_rate: v.gst_rate, max_disc: v.max_disc, isbn_required: !!v.isbn_required, active: !!v.active } }))} />;
+    footer={(v, close) => (edit && !v.items ? <ConfirmBtn label="Delete category" confirm={`Delete ${v.orig}?`} busy={busy}
+      onConfirm={async () => { if (await run(() => api(`/setup/categories/${v.company}/${encodeURIComponent(v.orig)}`, { method: 'DELETE' }), () => `${v.orig} deleted.`)) { close(); l.reload(); } }} /> : null)}
+    save={(v, n) => reload(l, n ? api('/categories', { body: v }) : api(`/setup/categories/${v.company}/${encodeURIComponent(v.orig)}`, { method: 'PUT',
+      body: { name: v.name, hsn: v.hsn, gst_rate: v.gst_rate, max_disc: v.max_disc, isbn_required: !!v.isbn_required, active: !!v.active } }))} />;
 }
 
 function Packages({ edit }: { edit: boolean }) {

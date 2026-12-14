@@ -49,12 +49,52 @@ def stock_ledger():
         return jsonify([])
     if not in_scope(g.user, br):
         raise denied('This location is outside your access.', 'out_of_scope')
-    rows = db.q('''SELECT txn_date, txn_type, ref, qty, unit_cost, created_at FROM stock_ledger WHERE branch_id=:b AND item_id=:i ORDER BY txn_date, id''', b=br, i=iid)
+    rows = db.q('''SELECT txn_date, txn_type, ref, qty, unit_cost, batch, created_at FROM stock_ledger WHERE branch_id=:b AND item_id=:i ORDER BY txn_date, id''', b=br, i=iid)
     bal = 0
     for r in rows:
         bal += r['qty']
         r['balance'] = bal
     return jsonify(db.clean(rows[-500:]))
+
+
+@bp.get('/batches')
+@require('view', 'inv')
+def stock_batches():
+    """Stock of one item at one location by batch (edition / year), oldest first; batch null = stock without a batch."""
+    from ..services import stock
+    br, iid = request.args.get('branch'), request.args.get('item')
+    if not br or not in_scope(g.user, br):
+        raise denied('This location is outside your access.', 'out_of_scope')
+    return jsonify(stock.batches(br, iid))
+
+
+@bp.post('/batches/change')
+@require('add', 'inv')
+def change_batch():
+    """Give stock its batch, or move it to another batch: {branch, item, from (null = no batch), to, qty, reason}."""
+    from ..core import audit
+    from ..core.numbering import next_no
+    from ..services import stock
+    from ..services.common import today
+    d = body()
+    br, iid = d.get('branch'), d.get('item')
+    if not br or not in_scope(g.user, br):
+        raise denied('This location is outside your access.', 'out_of_scope')
+    it = db.one('SELECT id, company, name, cost FROM items WHERE id=:i', i=iid)
+    if not it:
+        raise not_found('Item not found.', 'unknown_item')
+    try:
+        qty = int(d.get('qty'))
+    except (TypeError, ValueError):
+        raise bad('Enter a whole quantity.', 'bad_quantity')
+    if not stock.clean_batch(d.get('to')) and not stock.clean_batch(d.get('from')):
+        raise bad('Enter the batch to move the stock to.', 'batch_required')
+    reason = str(d.get('reason') or '').strip()[:200]
+    ref = next_no(it['company'], 'BCH')
+    stock.change_batch(it['company'], br, iid, d.get('from'), d.get('to'), qty, ref, today(), it['cost'])
+    audit.write('Stock batch changed', ref, old=f"{d.get('from') or 'no batch'}", new=f"{qty} to {stock.clean_batch(d.get('to')) or 'no batch'}",
+                reason=reason or None, category='inventory', company=it['company'], branch=br)
+    return jsonify({'ref': ref, 'batches': stock.batches(br, iid)})
 
 
 @bp.get('/transfers')

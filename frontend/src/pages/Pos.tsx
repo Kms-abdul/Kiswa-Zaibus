@@ -7,7 +7,9 @@ import { co as coName, inr } from '../format';
 import { Btn, ConfirmBtn, ErrorNote, Field, ItemSearch, Kv, Modal, Page, Panel, Pill, StudentSearch, Tabs, useAction, useLoad, useToast } from '../ui/kit';
 import InvoiceView from './InvoiceView';
 
-type Line = { item_id: string; name: string; size?: string; price: number; qty: number; disc_pct: number; later: boolean; package_name?: string; unpriced?: boolean };
+type Line = { item_id: string; name: string; size?: string; price: number; qty: number; disc_pct: number; later: boolean; package_name?: string; unpriced?: boolean;
+  /** batches in stock here; batch: the one chosen (null = stock without a batch, undefined = not chosen yet) */
+  batches?: { batch: string | null; qty: number }[]; batch?: string | null };
 type Pay = { mode: string; amount: string; ref: string };
 const MODES = [['cash', 'Cash'], ['upi', 'UPI'], ['card', 'Card'], ['bank', 'Bank transfer'], ['wallet', 'Wallet']];
 
@@ -55,11 +57,15 @@ export default function Pos() {
   const add = (it: any, qty = 1, package_name?: string, disc = 0) => {
     if (it.company && it.company !== company) { toast(`${it.name} belongs to ${coName(it.company)}. Switch company to bill it.`, 'bad'); return; }
     if (it.unpriced || !it.price) { toast(`${it.name} has no selling price yet.`, 'bad'); return; }
+    const fill = (bs?: { batch: string | null; qty: number }[]) => ({ batches: bs, batch: bs && bs.length === 1 ? bs[0].batch : undefined });
     setLines(ls => {
-      const i = ls.findIndex(l => l.item_id === it.id && !l.package_name && !package_name);
+      const i = ls.findIndex(l => l.item_id === it.id && !l.package_name && !package_name && (l.batches?.length || 0) < 2);
       if (i >= 0) return ls.map((l, k) => (k === i ? { ...l, qty: l.qty + qty } : l));
-      return [...ls, { item_id: it.id, name: it.name, size: it.size, price: it.price, qty, disc_pct: disc, later: false, package_name }];
+      return [...ls, { item_id: it.id, name: it.name, size: it.size, price: it.price, qty, disc_pct: disc, later: false, package_name, ...fill(it.batches) }];
     });
+    if (it.batches === undefined && branch)      // added from a package: look up the batches in stock here
+      api<any>(`/items/lookup?code=${encodeURIComponent(it.id)}&company=${company}&branch=${branch.id}`)
+        .then(x => setLines(ls => ls.map(l => (l.item_id === it.id && l.batches === undefined ? { ...l, ...fill(x.batches) } : l)))).catch(() => undefined);
   };
   const upd = (i: number, p: Partial<Line>) => setLines(ls => ls.map((l, k) => (k === i ? { ...l, ...p } : l)));
   const loadVoucher = async () => {
@@ -86,6 +92,7 @@ export default function Pos() {
   const change = Number(tendered) > 0 ? Number(tendered) - cashPart : 0;
   // what stops the bill, said plainly next to the button
   const blocker = !branch ? 'Choose a working location (top bar)' : !student && !voucher ? 'Choose the student first (F2)' : !lines.length ? 'Add items (F3)'
+    : lines.some(l => !l.later && (l.batches?.length || 0) > 1 && l.batch === undefined) ? `Choose the batch for ${lines.find(l => !l.later && (l.batches?.length || 0) > 1 && l.batch === undefined)!.name}`
     : due > 0 && Math.abs(paid - due) > 0.009 ? (voucher ? `The parent pays ${inr(due)}; payments entered ${inr(paid)}` : `Payments ${inr(paid)} do not match the total ${inr(total)}`) : '';
   // focus now (so a fast scanner or typist loses nothing), and again after React re-renders the field
   const focus = (label: string) => { const f = () => (document.querySelector(`[aria-label="${label}"]`) as HTMLInputElement | null)?.focus(); f(); setTimeout(f, 30); };
@@ -112,7 +119,8 @@ export default function Pos() {
     setErr('');
     if (!branch) { setErr('Choose a working location where this company sells.'); return; }
     const body: any = {
-      branch_id: branch.id, lines: lines.map(l => ({ item_id: l.item_id, qty: l.qty, disc_pct: l.disc_pct, delivered_qty: l.later ? 0 : l.qty, package_name: l.package_name })),
+      branch_id: branch.id, lines: lines.map(l => ({ item_id: l.item_id, qty: l.qty, disc_pct: l.disc_pct, delivered_qty: l.later ? 0 : l.qty, package_name: l.package_name,
+                                                     batch: l.batch === undefined ? undefined : (l.batch ?? '') })),
       pending_reason: pendingReason || undefined, stock_override_reason: needOverride ? overrideReason : undefined,
     };
     if (voucher) body.voucher_no = voucher.no;
@@ -160,6 +168,13 @@ export default function Pos() {
                   <div className="cart-ctrl">
                     <div className="qty"><button onClick={() => upd(i, { qty: Math.max(1, l.qty - 1) })} aria-label="Less">−</button><input inputMode="numeric" value={l.qty} onChange={e => upd(i, { qty: Math.max(1, Number(e.target.value) || 1) })} aria-label="Quantity" /><button onClick={() => upd(i, { qty: l.qty + 1 })} aria-label="More">+</button></div>
                     <label className="disc">Disc %<input inputMode="decimal" value={l.disc_pct || ''} onChange={e => upd(i, { disc_pct: Math.min(100, Number(e.target.value) || 0) })} /></label>
+                    {(l.batches?.length || 0) > 1 && !l.later && (
+                      <label className={'disc' + (l.batch === undefined ? ' need' : '')}>Batch
+                        <select value={l.batch === undefined ? '?' : (l.batch ?? '')} onChange={e => upd(i, { batch: e.target.value === '?' ? undefined : (e.target.value || null) })} aria-label="Batch">
+                          <option value="?">Choose…</option>
+                          {l.batches!.map(b => <option key={b.batch ?? ''} value={b.batch ?? ''}>{b.batch || 'No batch'} ({b.qty} here)</option>)}
+                        </select></label>)}
+                    {l.batches?.length === 1 && l.batches[0].batch && <span className="muted small">Batch {l.batches[0].batch}</span>}
                     <label className="check"><input type="checkbox" checked={l.later} onChange={e => upd(i, { later: e.target.checked })} />Deliver later</label>
                     <span className="amt">{inr(q?.amount ?? l.price * l.qty)}</span>
                     <button className="x" onClick={() => setLines(ls => ls.filter((_, k) => k !== i))} aria-label="Remove">×</button>

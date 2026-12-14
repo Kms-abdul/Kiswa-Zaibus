@@ -69,6 +69,7 @@ class InvoiceLine(Base):
     delivered_qty: Mapped[int] = mapped_column(Integer, server_default='0')
     returned_qty: Mapped[int] = mapped_column(Integer, server_default='0')
     package_name: Mapped[Optional[str]] = mapped_column(String(160))
+    batch: Mapped[Optional[str]] = mapped_column(String(20))           # batch sold (chosen by the cashier when there are several)
 
 
 class InvoicePayment(Base):

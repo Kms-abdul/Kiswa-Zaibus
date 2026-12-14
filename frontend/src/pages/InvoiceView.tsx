@@ -37,7 +37,7 @@ export default function InvoiceView({ inv }: { inv: any }) {
       <table className="inv-lines">
         <thead><tr><th>Item</th><th>HSN</th><th className="r">Qty</th><th className="r">Rate</th><th className="r">Disc</th><th className="r">GST</th><th className="r">Amount</th></tr></thead>
         <tbody>{inv.lines.map((l: any) => (
-          <tr key={l.line_no}><td>{l.description}{l.delivered_qty < l.qty ? <small className="block">To deliver later: {l.qty - l.delivered_qty}</small> : null}
+          <tr key={l.line_no}><td>{l.description}{l.batch ? <small className="block">Batch {l.batch}</small> : null}{l.delivered_qty < l.qty ? <small className="block">To deliver later: {l.qty - l.delivered_qty}</small> : null}
             {l.returned_qty ? <small className="block">Returned: {l.returned_qty}</small> : null}</td>
             <td>{l.hsn}</td><td className="r">{l.qty}</td><td className="r">{l.std_rate != null ? <><s className="muted">{inr(l.std_rate)}</s> {inr(l.rate)}</> : inr(l.rate)}</td><td className="r">{l.disc_pct ? l.disc_pct + '%' : ''}</td><td className="r">{l.gst_rate}%</td><td className="r">{inr(l.amount)}</td></tr>
         ))}</tbody>
